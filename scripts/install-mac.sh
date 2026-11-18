@@ -88,6 +88,25 @@ if pkill -TERM -f "^$HOME/dev/.*/melodyd( |$)" 2>/dev/null; then
 fi
 sleep 2
 
+# Stop the engine before replacing its bundle or opening the new schema.
+# A window-started engine also survives the window; leaving it running made
+# the next GUI stall in its restart/reconnect loop during earlier updates.
+engine_was_running=no
+if pgrep -u "$uid" -x melodyd >/dev/null; then
+    engine_was_running=yes
+    launchctl bootout "gui/$uid/org.melody.melodyd" 2>/dev/null || true
+    pkill -TERM -u "$uid" -x melodyd 2>/dev/null || true
+    for _ in $(seq 120); do
+        pgrep -u "$uid" -x melodyd >/dev/null || break
+        sleep 1
+    done
+    if pgrep -u "$uid" -x melodyd >/dev/null; then
+        printf 'The old engine has not stopped; installation stopped before replacing apps.\n' >&2
+        exit 1
+    fi
+    say "old engine stopped cleanly"
+fi
+
 # --- Move the old setup aside -------------------------------------------------
 launcher="$HOME/Applications/Melody.app"
 if [[ -d $launcher ]] &&
@@ -122,11 +141,9 @@ for app in "${apps[@]}"; do
     rm -rf "$staged"
     ditto "$mount/$app.app" "$staged"
     if [[ -d $installed ]]; then
-        old="/Applications/.$app-old.app"
-        rm -rf "$old"
-        mv "$installed" "$old"
+        mkdir -p "$backup/apps"
+        mv "$installed" "$backup/apps/$app.app"
         mv "$staged" "$installed"
-        rm -rf "$old"
     else
         mv "$staged" "$installed"
     fi

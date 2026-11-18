@@ -1,0 +1,26 @@
+diff --git a/src/persistence/src/local_library.cpp b/src/persistence/src/local_library.cpp
+--- a/src/persistence/src/local_library.cpp
++++ b/src/persistence/src/local_library.cpp
+@@ -3226,6 +3226,11 @@
+                                 (stored_revision == revision ||
+                                  same_file_data(stored_revision, revision)) &&
+                                 previous.number(1) == 1 && !previous.bytes(2).empty();
++                    // Done with: a statement left on its row keeps a read
++                    // transaction open, and a write after another
++                    // connection's is then refused at once (SQLITE_BUSY,
++                    // no waiting) -- the position playback saves, say.
++                    previous.reset();
+                 }
+                 if (unchanged) {
+                     const auto after = core::observe_local_source_revision(raw);
+@@ -3244,7 +3249,9 @@
+                         exists.reset();
+                         exists.blob(1, root.raw_path);
+                         exists.text(2, generation);
+-                        if (!exists.next()) {
++                        const bool current = exists.next();
++                        exists.reset();
++                        if (!current) {
+                             seen_batch.reset();
+                             complete = false;
+                             break;

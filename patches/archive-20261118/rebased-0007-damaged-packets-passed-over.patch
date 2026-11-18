@@ -1,0 +1,253 @@
+diff --git a/src/convert/include/trackknife/convert/convert.hpp b/src/convert/include/trackknife/convert/convert.hpp
+--- a/src/convert/include/trackknife/convert/convert.hpp
++++ b/src/convert/include/trackknife/convert/convert.hpp
+@@ -88,6 +88,9 @@
+     int channels{0};
+     // Verified duration of the written output, in output-rate samples.
+     std::int64_t duration_samples{0};
++    // Damaged packets of the source passed over while decoding it (ADR-0354);
++    // their few milliseconds are missing from the output.
++    std::uint64_t damaged_source_packets{0U};
+ 
+     friend bool operator==(const ConvertedAudioFile&, const ConvertedAudioFile&) = default;
+ };
+diff --git a/src/convert/src/convert.cpp b/src/convert/src/convert.cpp
+--- a/src/convert/src/convert.cpp
++++ b/src/convert/src/convert.cpp
+@@ -1042,6 +1042,16 @@
+         }
+         verified_frames += static_cast<std::int64_t>((*chunk)->frame_count(output_channels));
+     }
++    // What was just written is held to more than a source is: not one of its
++    // packets may need passing over (ADR-0354).
++    if (verify->damaged_packets() > 0U) {
++        return std::unexpected(
++            core::Error{.code = core::ErrorCode::invariant,
++                        .message = "converted audio has damaged packets",
++                        .context = {{.key = "path", .value = request.destination_raw_path},
++                                    {.key = "damaged_packets",
++                                     .value = std::to_string(verify->damaged_packets())}}});
++    }
+     const auto expected_output_frames = static_cast<std::int64_t>(std::llround(
+         static_cast<double>(decoded_frames) * output_rate / source_format.sample_rate));
+     const auto tolerance = std::max<std::int64_t>(output_rate / 5, 1);
+@@ -1083,6 +1093,7 @@
+         .sample_rate = output_rate,
+         .channels = output_channels,
+         .duration_samples = verified_frames,
++        .damaged_source_packets = decoder->damaged_packets(),
+     };
+ }
+ 
+diff --git a/src/engine/src/convert_methods.cpp b/src/engine/src/convert_methods.cpp
+--- a/src/engine/src/convert_methods.cpp
++++ b/src/engine/src/convert_methods.cpp
+@@ -300,11 +300,16 @@
+             }
+             for (const auto& item : scanned->items) {
+                 const bool made = item.state == convert::ConversionScanState::converted;
+-                files.push_back(
+-                    Json{{"source", protocol::encode_raw_path(item.source_raw_path)},
+-                         {"target", protocol::encode_raw_path(item.destination_raw_path)},
+-                         {"converted", made},
+-                         {"error", made || !item.issue ? Json() : Json(item.issue->message)}});
++                Json file{{"source", protocol::encode_raw_path(item.source_raw_path)},
++                          {"target", protocol::encode_raw_path(item.destination_raw_path)},
++                          {"converted", made},
++                          {"error", made || !item.issue ? Json() : Json(item.issue->message)}};
++                // Said only when there were any: a source with damaged packets
++                // passed over is converted, and missing their milliseconds.
++                if (made && item.converted && item.converted->damaged_source_packets > 0U) {
++                    file["damaged_packets"] = item.converted->damaged_source_packets;
++                }
++                files.push_back(std::move(file));
+             }
+             return Json{{"result", Json{{"files", std::move(files)},
+                                         {"passed", passed},
+diff --git a/src/formats/include/trackknife/formats/decoder.hpp b/src/formats/include/trackknife/formats/decoder.hpp
+--- a/src/formats/include/trackknife/formats/decoder.hpp
++++ b/src/formats/include/trackknife/formats/decoder.hpp
+@@ -108,6 +108,9 @@
+     [[nodiscard]] const AudioSourceSelection& source_selection() const noexcept;
+     [[nodiscard]] core::Result<void> seek_to_sample(std::int64_t target_sample);
+     [[nodiscard]] core::Result<std::optional<PcmChunk>> next_chunk();
++    // Packets passed over so far because the codec refused them as invalid
++    // data (ADR-0354). A run of them, or a file of nothing else, fails.
++    [[nodiscard]] std::uint64_t damaged_packets() const noexcept;
+ 
+   private:
+     struct Impl;
+diff --git a/src/formats/src/decoder.cpp b/src/formats/src/decoder.cpp
+--- a/src/formats/src/decoder.cpp
++++ b/src/formats/src/decoder.cpp
+@@ -9,6 +9,7 @@
+ #include <libavutil/dict.h>
+ #include <libavutil/error.h>
+ #include <libavutil/intreadwrite.h>
++#include <libavutil/opt.h>
+ #include <libavutil/replaygain.h>
+ #include <libavutil/samplefmt.h>
+ #include <libswresample/swresample.h>
+@@ -94,6 +95,14 @@
+     // only for the machine that replaced it -- and reading fails mid-track.
+     std::optional<std::pair<dev_t, ino_t>> identity;
+     unsigned reopened{0};
++    // Packets the codec refused as invalid data and that were passed over
++    // (ADR-0354): one damaged frame of an otherwise sound file -- an MP3
++    // frame without its header, a truncated last ALAC packet -- costs its
++    // few milliseconds, not the track. A run of them is a file that does
++    // not decode, and fails as before.
++    std::uint64_t damaged_packets{0};
++    unsigned damaged_in_a_row{0};
++    bool decoded_any{false};
+     bool input_finished{false};
+     bool drain_sent{false};
+     bool range_finished{false};
+@@ -111,9 +120,54 @@
+         return decoder != nullptr && decoder->cancellation.is_cancellation_requested() ? 1 : 0;
+     }
+ 
++    // The resampler is set up for the stream as it opens, but a frame may
++    // come otherwise: an MP3 stream can carry a mono frame among stereo
++    // ones, and past a damaged packet (ADR-0354) such a frame is reached.
++    // Read with the stream's layout, its missing second plane is a null
++    // pointer. The resampler takes each frame as it is; the output does not
++    // change, so a mono frame is mixed up to the stream's stereo.
++    [[nodiscard]] core::Result<void> follow_frame_format() {
++        if (frame->ch_layout.nb_channels <= 0 || frame->sample_rate <= 0 || frame->format < 0) {
++            return std::unexpected(decoder_error(AVERROR_INVALIDDATA, "decoding a frame without a format",
++                                                 raw_path, cancellation));
++        }
++        std::int64_t rate = 0;
++        auto format = AV_SAMPLE_FMT_NONE;
++        AVChannelLayout layout{};
++        const auto read = av_opt_get_int(resampler, "in_sample_rate", 0, &rate) >= 0 &&
++                          av_opt_get_sample_fmt(resampler, "in_sample_fmt", 0, &format) >= 0 &&
++                          av_opt_get_chlayout(resampler, "in_chlayout", 0, &layout) >= 0;
++        const auto same = read && rate == frame->sample_rate && format == frame->format &&
++                          av_channel_layout_compare(&layout, &frame->ch_layout) == 0;
++        av_channel_layout_uninit(&layout);
++        if (same) {
++            return {};
++        }
++        swr_close(resampler);
++        auto result = av_opt_set_chlayout(resampler, "in_chlayout", &frame->ch_layout, 0);
++        if (result >= 0) {
++            result = av_opt_set_sample_fmt(resampler, "in_sample_fmt",
++                                           static_cast<AVSampleFormat>(frame->format), 0);
++        }
++        if (result >= 0) {
++            result = av_opt_set_int(resampler, "in_sample_rate", frame->sample_rate, 0);
++        }
++        if (result >= 0) {
++            result = swr_init(resampler);
++        }
++        if (result < 0) {
++            return std::unexpected(
++                decoder_error(result, "following a change of audio format", raw_path, cancellation));
++        }
++        return {};
++    }
++
+     [[nodiscard]] core::Result<std::optional<PcmChunk>> convert_frame() {
+         std::uint32_t skip_start = 0U;
+         std::uint32_t skip_end = 0U;
++        if (auto followed = follow_frame_format(); !followed) {
++            return std::unexpected(std::move(followed.error()));
++        }
+         const auto* skip_samples = av_frame_get_side_data(frame, AV_FRAME_DATA_SKIP_SAMPLES);
+         if (skip_samples != nullptr) {
+             constexpr std::size_t skip_sample_data_size = 10U;
+@@ -756,13 +810,38 @@
+         return false;
+     }
+     const auto times = decoder.reopened + 1U;
++    const auto damaged = decoder.damaged_packets;
+     implementation_ = std::move(fresh->implementation_);
+     implementation_->reopened = times;
++    implementation_->damaged_packets = damaged;
+     return true;
++}
++
++std::uint64_t AudioDecoder::damaged_packets() const noexcept {
++    return implementation_->damaged_packets;
+ }
+ 
+ core::Result<std::optional<PcmChunk>> AudioDecoder::next_chunk() {
+     auto& decoder = *implementation_;
++    // More in a row than any damage seen in real files; a stream of them is
++    // not audio with a flaw in it.
++    constexpr unsigned most_damaged_in_a_row = 32U;
++    const auto pass_over_damaged = [&decoder]() -> core::Result<void> {
++        ++decoder.damaged_packets;
++        if (++decoder.damaged_in_a_row > most_damaged_in_a_row) {
++            return std::unexpected(decoder_error(AVERROR_INVALIDDATA, "decoding damaged audio",
++                                                 decoder.raw_path, decoder.cancellation));
++        }
++        return {};
++    };
++    const auto finished = [&decoder]() -> core::Result<std::optional<PcmChunk>> {
++        // Passed-over packets and nothing else is not a sound file.
++        if (decoder.damaged_packets > 0U && !decoder.decoded_any) {
++            return std::unexpected(decoder_error(AVERROR_INVALIDDATA, "decoding damaged audio",
++                                                 decoder.raw_path, decoder.cancellation));
++        }
++        return std::optional<PcmChunk>{};
++    };
+     while (true) {
+         if (decoder.cancellation.is_cancellation_requested()) {
+             return std::unexpected(core::Error{
+@@ -776,6 +855,8 @@
+         }
+         const auto receive_result = avcodec_receive_frame(decoder.codec, decoder.frame);
+         if (receive_result >= 0) {
++            decoder.decoded_any = true;
++            decoder.damaged_in_a_row = 0U;
+             auto converted = decoder.convert_frame();
+             if (!converted || !*converted) {
+                 return converted;
+@@ -798,7 +879,16 @@
+             continue;
+         }
+         if (receive_result == AVERROR_EOF) {
+-            return std::optional<PcmChunk>{};
++            return finished();
++        }
++        if (receive_result == AVERROR_INVALIDDATA) {
++            if (reopen_if_replaced()) {
++                return next_chunk();
++            }
++            if (auto passed = pass_over_damaged(); !passed) {
++                return std::unexpected(std::move(passed.error()));
++            }
++            continue;
+         }
+         if (receive_result != AVERROR(EAGAIN)) {
+             if (reopen_if_replaced()) {
+@@ -818,7 +908,7 @@
+                 }
+                 continue;
+             }
+-            return std::optional<PcmChunk>{};
++            return finished();
+         }
+ 
+         auto read_result = 0;
+@@ -843,6 +933,17 @@
+         }
+         const auto send_result = avcodec_send_packet(decoder.codec, decoder.packet);
+         av_packet_unref(decoder.packet);
++        if (send_result == AVERROR_INVALIDDATA) {
++            // A file renamed over mid-read reads as damage too: it is
++            // reopened, not passed over.
++            if (reopen_if_replaced()) {
++                return next_chunk();
++            }
++            if (auto passed = pass_over_damaged(); !passed) {
++                return std::unexpected(std::move(passed.error()));
++            }
++            continue;
++        }
+         if (send_result < 0 && send_result != AVERROR(EAGAIN)) {
+             if (reopen_if_replaced()) {
+                 return next_chunk();

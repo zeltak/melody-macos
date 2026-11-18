@@ -1,0 +1,303 @@
+diff --git a/src/bench/bench_lyrics.cpp b/src/bench/bench_lyrics.cpp
+--- a/src/bench/bench_lyrics.cpp
++++ b/src/bench/bench_lyrics.cpp
+@@ -48,11 +48,27 @@
+     connect(panels, &QAction::triggered, this, &BenchMainWindow::togglePanels);
+     addAction(panels);
+     watchSidePanel(lyrics_dock_);
++
++    // The one in front kept, for the next window -- not those brought there
++    // while the panels are made and tabbed.
++    const QSettings settings;
++    side_panel_front_ = settings.value(QStringLiteral("panels/start")).toString();
++    if (side_panel_front_.isEmpty()) {
++        side_panel_front_ = settings.value(QStringLiteral("panels/front")).toString();
++    }
++    connect(this, &QMainWindow::tabifiedDockWidgetActivated, this, [this](QDockWidget* dock) {
++        if (!arranging_side_panels_ && side_panel_front_.isEmpty() &&
++            dynamic_cast<AnimatedPanelDock*>(dock) != nullptr) {
++            QSettings{}.setValue(QStringLiteral("panels/front"), dock->objectName());
++        }
++    });
+ }
+ 
+ void BenchMainWindow::watchSidePanel(QDockWidget* dock) {
+-    connect(dock, &QDockWidget::visibilityChanged, this,
+-            [this] { QTimer::singleShot(0, this, &BenchMainWindow::refreshPanelsButton); });
++    connect(dock, &QDockWidget::visibilityChanged, this, [this] {
++        QTimer::singleShot(0, this, &BenchMainWindow::refreshPanelsButton);
++        QTimer::singleShot(0, this, &BenchMainWindow::arrangeSidePanelTabs);
++    });
+ }
+ 
+ void BenchMainWindow::refreshPanelsButton() {
+@@ -84,12 +100,21 @@
+     const bool shown = std::ranges::any_of(
+         panels, [](const AnimatedPanelDock* panel) { return panel->isVisible(); });
+     QSettings{}.setValue(QStringLiteral("panels/shown"), !shown);
++    // Tabs going one after another bring the rest to the front in turn:
++    // not the one in front, kept.
++    arranging_side_panels_ = true;
+     for (auto* panel : panels) {
+         if (panel->isVisible() == shown) {
+             panel->setVisible(!shown);
+         }
+     }
++    arranging_side_panels_ = false;
+     if (!shown) {
++        // Each comes to the front as it shows: the one in front before is
++        // brought back once they all have.
++        if (side_panel_front_.isEmpty()) {
++            side_panel_front_ = QSettings{}.value(QStringLiteral("panels/front")).toString();
++        }
+         QTimer::singleShot(0, this, &BenchMainWindow::tabOpenSidePanels);
+         // In sight again: each asked about what plays now.
+         refreshLyrics(plugin_panel_state_);
+diff --git a/src/bench/bench_main_window.hpp b/src/bench/bench_main_window.hpp
+--- a/src/bench/bench_main_window.hpp
++++ b/src/bench/bench_main_window.hpp
+@@ -465,16 +465,20 @@
+     // after the window opens with those open before, and after the
+     // plugins' are made again.
+     void tabOpenSidePanels();
++    // The side panels' tabs in the order they were dragged to
++    // (`panels/order`), and in front the one Settings chose
++    // (`panels/start`), else the one in front when the window closed
++    // (`panels/front`) -- after the window opens, Panels shows them again,
++    // or the plugins' are made again.
++    void arrangeSidePanelTabs();
++    void keepSidePanelOrder(const QTabBar* bar);
++    bool arranging_side_panels_{false};
++    // The panel to bring to the front once the panels show; until then
++    // which comes to the front is not kept.
++    QString side_panel_front_;
+     void refreshPluginPanels(const EnginePlayback::State& state);
+     void askPluginPanel(PluginPanelDock& slot);
+-    // What a plugin is told of what plays: the track, its length, the
+-    // engine playing it and that engine's music folders.
+-    struct PluginPlaying {
+-        PluginTrack track;
+-        std::optional<std::int64_t> duration_ms;
+-        PluginEngine engine;
+-        std::vector<std::string> music_folders;
+-    };
++    // What a plugin is told of what plays.
+     [[nodiscard]] PluginPlaying pluginPlaying(const EnginePlayback::State& state);
+     void showPluginPanelSubject(PluginPanelDock& slot, const PluginTrack& playing);
+     // Runs the panel's program on what plays; its answer drawn unless
+diff --git a/src/bench/bench_plugins.cpp b/src/bench/bench_plugins.cpp
+--- a/src/bench/bench_plugins.cpp
++++ b/src/bench/bench_plugins.cpp
+@@ -20,8 +20,10 @@
+ #include <QPointer>
+ #include <QSettings>
+ #include <QStatusBar>
++#include <QTabBar>
+ #include <QTimer>
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ namespace trackknife::bench {
+@@ -180,6 +182,11 @@
+ }
+ 
+ void BenchMainWindow::buildPluginPanels() {
++    // Gone and made again, each brings another to the front: the one in
++    // front before is brought back once they all are there.
++    if (side_panel_front_.isEmpty()) {
++        side_panel_front_ = QSettings{}.value(QStringLiteral("panels/front")).toString();
++    }
+     // Open before, open after: a panel made again is not one closed.
+     QSet<QString> open;
+     for (auto& slot : plugin_panels_) {
+@@ -267,6 +274,105 @@
+             }
+         }
+     }
++    arrangeSidePanelTabs();
++}
++
++namespace {
++
++// The side panels a tab bar of the window's shows, in its order: Qt keeps a
++// tab bar for each group of docks tabbed together, each tab's data the dock
++// it stands for. Empty for any other tab bar, and for one left over.
++QList<QDockWidget*> sidePanelTabs(const QMainWindow* window, const QTabBar* bar) {
++    QList<QDockWidget*> tabs;
++    const auto docks = window->findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly);
++    for (int index = 0; index < bar->count(); ++index) {
++        const auto id = bar->tabData(index).value<quintptr>();
++        const auto dock = std::ranges::find_if(docks, [id](const QDockWidget* dock) {
++            return reinterpret_cast<quintptr>(dock) == id &&
++                   dynamic_cast<const AnimatedPanelDock*>(dock) != nullptr;
++        });
++        if (dock == docks.end()) {
++            return {};
++        }
++        tabs.push_back(*dock);
++    }
++    return tabs;
++}
++
++} // namespace
++
++void BenchMainWindow::arrangeSidePanelTabs() {
++    // A tab bar Qt makes when the window is next laid out.
++    if (auto* layout = this->layout(); layout != nullptr) {
++        layout->activate();
++    }
++    arranging_side_panels_ = true;
++    const auto order = QSettings{}.value(QStringLiteral("panels/order")).toStringList();
++    const auto rank = [&order](const QDockWidget* dock) {
++        const auto at = order.indexOf(dock->objectName());
++        return at < 0 ? order.size() : at;
++    };
++    for (auto* bar : findChildren<QTabBar*>(Qt::FindDirectChildrenOnly)) {
++        auto tabs = sidePanelTabs(this, bar);
++        if (tabs.isEmpty()) {
++            continue;
++        }
++        if (!bar->property("bench-side-panels").toBool()) {
++            bar->setProperty("bench-side-panels", true);
++            connect(bar, &QTabBar::tabMoved, this, [this, bar] {
++                if (!arranging_side_panels_) {
++                    keepSidePanelOrder(bar);
++                }
++            });
++        }
++        // Moved on the bar, as a drag moves them: Qt's layout follows.
++        auto wanted = tabs;
++        std::ranges::stable_sort(wanted, {}, rank);
++        for (qsizetype index = 0; index < wanted.size(); ++index) {
++            const auto at = sidePanelTabs(this, bar).indexOf(wanted[index]);
++            if (at >= 0 && at != index) {
++                bar->moveTab(static_cast<int>(at), static_cast<int>(index));
++            }
++        }
++    }
++    if (!side_panel_front_.isEmpty()) {
++        const auto docks = findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly);
++        if (std::ranges::any_of(docks, [](const QDockWidget* dock) {
++                return dynamic_cast<const AnimatedPanelDock*>(dock) != nullptr && dock->isVisible();
++            })) {
++            if (auto* front = findChild<QDockWidget*>(side_panel_front_);
++                front != nullptr && front->isVisible()) {
++                // And again once what is queued has run: a panel joining
++                // the tabs comes to the front then too.
++                front->raise();
++                QTimer::singleShot(0, front, [front] { front->raise(); });
++            }
++            side_panel_front_.clear();
++        }
++    }
++    arranging_side_panels_ = false;
++}
++
++void BenchMainWindow::keepSidePanelOrder(const QTabBar* bar) {
++    QStringList shown;
++    for (const auto* dock : sidePanelTabs(this, bar)) {
++        shown << dock->objectName();
++    }
++    if (shown.isEmpty()) {
++        return;
++    }
++    // The tabs on this bar take the places they had among all the panels
++    // ever ordered, in their new order; those not on it keep theirs.
++    QSettings settings;
++    QStringList order;
++    qsizetype next = 0;
++    for (const auto& name : settings.value(QStringLiteral("panels/order")).toStringList()) {
++        order << (shown.contains(name) ? shown.at(next++) : name);
++    }
++    for (; next < shown.size(); ++next) {
++        order << shown.at(next);
++    }
++    settings.setValue(QStringLiteral("panels/order"), order);
+ }
+ 
+ void BenchMainWindow::refreshPluginPanels(const EnginePlayback::State& state) {
+@@ -437,7 +543,7 @@
+     }
+ }
+ 
+-BenchMainWindow::PluginPlaying BenchMainWindow::pluginPlaying(const EnginePlayback::State& state) {
++PluginPlaying BenchMainWindow::pluginPlaying(const EnginePlayback::State& state) {
+     PluginPlaying told{.track = PluginTrack{.path = state.path.toStdString(),
+                                             .title = {},
+                                             .artist = {},
+diff --git a/src/bench/settings_dialog.cpp b/src/bench/settings_dialog.cpp
+--- a/src/bench/settings_dialog.cpp
++++ b/src/bench/settings_dialog.cpp
+@@ -208,6 +208,28 @@
+     panel_animations_->setObjectName(QStringLiteral("bench-settings-panel-animations"));
+     bind(panel_animations_, "appearance/panel-animations");
+     general_form->addRow(QStringLiteral("Appearance:"), panel_animations_);
++    // The side panel in front when Melody opens: as it was left, or always
++    // the same -- Lyrics or an enabled plugin's.
++    auto* front_panel = new QComboBox(general);
++    front_panel->setObjectName(QStringLiteral("bench-settings-front-panel"));
++    front_panel->setToolTip(
++        QStringLiteral("Which of the side panels is in front when Melody opens. Drag their tabs to "
++                       "order them; the order is kept."));
++    std::vector<SettingsSession::Choice> fronts{
++        {.label = QStringLiteral("The one in front when Melody closed"), .value = QString{}},
++        {.label = QStringLiteral("Lyrics"), .value = QStringLiteral("bench-lyrics")}};
++    for (const auto& found : discoverPlugins()) {
++        if (!found.plugin || !pluginEnabled(found.name)) {
++            continue;
++        }
++        for (const auto& panel : found.plugin->panels) {
++            fronts.push_back(
++                {.label = panel.label,
++                 .value = QStringLiteral("bench-plugin-panel-%1-%2").arg(found.name, panel.id)});
++        }
++    }
++    bind(front_panel, fronts, "panels/start");
++    general_form->addRow(QStringLiteral("Panel in front:"), front_panel);
+     // An artist's initials in the library on a tile of the name's colour, as
+     // an album without a cover is drawn; off, a quiet grey one.
+     auto* coloured_initials =
+@@ -248,12 +270,22 @@
+     playback_layout->setSpacing(16);
+     auto* resume_note =
+         new QLabel(QStringLiteral("The engine plays the music and keeps its queue: closing this "
+-                                  "window never interrupts it, and an engine that restarts "
++                                  "window does not interrupt it unless asked below, and an "
++                                  "engine that restarts "
+                                   "restores its queue, paused."),
+                    playback);
+     resume_note->setWordWrap(true);
+     resume_note->setForegroundRole(QPalette::PlaceholderText);
+     playback_layout->addWidget(resume_note);
++    // ADR-0349: closing the window pauses what plays, wherever it plays.
++    auto* pause_on_close =
++        new QCheckBox(QStringLiteral("Pause the music when Melody closes"), playback);
++    pause_on_close->setObjectName(QStringLiteral("bench-settings-pause-on-close"));
++    pause_on_close->setToolTip(QStringLiteral(
++        "Closing or quitting Melody pauses what plays on every engine it is connected to -- "
++        "this computer's or a server's -- for everyone listening to it."));
++    bind(pause_on_close, "playback/pause-on-close");
++    playback_layout->addWidget(pause_on_close);
+     auto* buffer_form = new QFormLayout;
+     buffer_form->setVerticalSpacing(12);
+     buffer_profile_ = new QComboBox(playback);
+diff --git a/src/workspace/settings_session.cpp b/src/workspace/settings_session.cpp
+--- a/src/workspace/settings_session.cpp
++++ b/src/workspace/settings_session.cpp
+@@ -61,6 +61,7 @@
+     read(notifications_key, false);
+     read(notifications_background_key, false);
+     read(panel_animations_key, true);
++    read(QStringLiteral("panels/start"), QString{});
+     read(coloured_initials_key, false);
+     read(QLatin1String(color_scheme_key), QStringLiteral("system"));
+     // As its choices hold it, so the combo shows what is chosen: unread, it
+@@ -82,6 +83,7 @@
+     values_.insert(buffer_capacity_key, std::clamp(capacity, 10, 10000));
+     values_.insert(buffer_threshold_key, std::clamp(threshold, 1, 10000));
+     setValue(buffer_profile_key, profile);
++    read(QStringLiteral("playback/pause-on-close"), false);
+     read(preamp_with_key, 0.0);
+     read(preamp_without_key, 0.0);
+     read(QLatin1String(SettingsKeys::ratings_in_tags_key), false);

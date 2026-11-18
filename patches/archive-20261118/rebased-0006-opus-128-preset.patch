@@ -1,0 +1,22 @@
+diff --git a/src/convert/src/preset.cpp b/src/convert/src/preset.cpp
+--- a/src/convert/src/preset.cpp
++++ b/src/convert/src/preset.cpp
+@@ -39,6 +39,18 @@
+             .bit_rate = std::nullopt,
+             .vbr_quality = std::nullopt,
+             .sample_format_hint = "s32",
++        },
++        {
++            .id = "opus-128",
++            .version = 1,
++            .display_name = "Opus 128 kbps",
++            .codec_name = "libopus",
++            .container_name = "opus",
++            .file_extension = "opus",
++            .lossless = false,
++            .bit_rate = 128'000,
++            .vbr_quality = std::nullopt,
++            .sample_format_hint = {},
+         },
+         {
+             .id = "opus-192",

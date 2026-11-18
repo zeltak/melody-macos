@@ -1,0 +1,413 @@
+diff --git a/docs/adr/0276-lyrics.md b/docs/adr/0276-lyrics.md
+index 24698cba..c73c8092 100644
+--- a/docs/adr/0276-lyrics.md
++++ b/docs/adr/0276-lyrics.md
+@@ -96,3 +96,16 @@ edit of the song; they come after those that fit or say nothing.
+ - Tests: the LRC parser against a corpus (multiple timings, offsets, word
+   timings, malformed lines, BOMs, CRLF); real files of each container with
+   embedded lyrics; an `.lrc` beside a file; a remote engine below level 9.
++
++## Amendment, 2026-11-16: lyrics appearance
++
++**Melody decision:** the Lyrics panel's Aa button opens an appearance dialog.
++Background presets are Theme default, Black, White, Navy, Charcoal and Cream;
++text presets are Theme default, Black and White. Either color also accepts a
++custom color picker, color name or hex value. Font size is set in points, up
++to 72, or follows the theme. OK applies and saves these desktop preferences;
++Cancel leaves them unchanged, and Restore Defaults resets the dialog choices.
++The settings apply to file lyrics and plugin lyrics alike. Synced lines keep
++their bold active line and dim inactive lines, using the chosen colors.
++`lyricsAppearanceIsSavedAndApplied` checks persistence, custom colors,
++validation, cancellation, reset and highlighting after a size change.
+diff --git a/src/bench/lyrics_panel.cpp b/src/bench/lyrics_panel.cpp
+index 8459cad5..23d53a98 100644
+--- a/src/bench/lyrics_panel.cpp
++++ b/src/bench/lyrics_panel.cpp
+@@ -2,14 +2,21 @@
+ 
+ #include "bench/lyrics_panel.hpp"
+ 
++#include <QColorDialog>
++#include <QComboBox>
++#include <QDialog>
++#include <QDialogButtonBox>
+ #include <QEvent>
+ #include <QFont>
++#include <QFormLayout>
+ #include <QHBoxLayout>
+ #include <QIcon>
+ #include <QLabel>
+ #include <QListWidget>
++#include <QPushButton>
+ #include <QScrollBar>
+ #include <QSettings>
++#include <QSpinBox>
+ #include <QToolButton>
+ #include <QVBoxLayout>
+ #include <QVariantAnimation>
+@@ -21,6 +28,13 @@
+ namespace trackknife::bench {
+ namespace {
+ 
++[[nodiscard]] QString color_value(const QComboBox* choice) {
++    return choice->currentIndex() >= 0 &&
++                   choice->currentText() == choice->itemText(choice->currentIndex())
++               ? choice->currentData().toString()
++               : choice->currentText().trimmed();
++}
++
+ [[nodiscard]] QString source_text(const metadata::Lyrics& lyrics) {
+     const auto kind = lyrics.synced ? QStringLiteral("Synced") : QStringLiteral("Plain");
+     if (lyrics.source == "sidecar") {
+@@ -61,6 +75,14 @@ LyricsPanel::LyricsPanel(QWidget* parent) : QWidget(parent) {
+     source_->setForegroundRole(QPalette::PlaceholderText);
+     titles->addWidget(source_);
+     heading->addLayout(titles, 1);
++    auto* appearance = new QToolButton(this);
++    appearance->setObjectName(QStringLiteral("lyrics-appearance"));
++    appearance->setText(QStringLiteral("Aa"));
++    appearance->setToolTip(QStringLiteral("Lyrics appearance…"));
++    appearance->setAccessibleName(appearance->toolTip());
++    appearance->setAutoRaise(true);
++    connect(appearance, &QToolButton::clicked, this, &LyricsPanel::editAppearance);
++    heading->addWidget(appearance);
+     layout->addLayout(heading);
+ 
+     lines_ = new QListWidget(this);
+@@ -86,6 +108,7 @@ LyricsPanel::LyricsPanel(QWidget* parent) : QWidget(parent) {
+         lines_->verticalScrollBar()->setValue(value.toInt());
+     });
+     lines_->viewport()->installEventFilter(this);
++    applyAppearance();
+     showMessage(QStringLiteral("Nothing is playing"));
+ }
+ 
+@@ -102,7 +125,8 @@ void LyricsPanel::showLyrics(const metadata::Lyrics& lyrics) {
+         // line sung stops being highlighted.
+         auto* item = new QListWidgetItem(QString::fromStdString(line.text), lines_);
+         item->setTextAlignment(Qt::AlignCenter);
+-        item->setForeground(palette().brush(synced_ ? QPalette::PlaceholderText : QPalette::Text));
++        item->setForeground(
++            lines_->palette().brush(synced_ ? QPalette::PlaceholderText : QPalette::Text));
+         times_.push_back(line.time_ms.value_or(0));
+     }
+     lines_->scrollToTop();
+@@ -122,7 +146,7 @@ void LyricsPanel::showMessage(const QString& message) {
+     source_->clear();
+     auto* item = new QListWidgetItem(message, lines_);
+     item->setTextAlignment(Qt::AlignCenter);
+-    item->setForeground(palette().brush(QPalette::PlaceholderText));
++    item->setForeground(lines_->palette().brush(QPalette::PlaceholderText));
+     lines_->setCursor(Qt::ArrowCursor);
+ }
+ 
+@@ -196,14 +220,14 @@ void LyricsPanel::highlight(const int line) {
+         auto font = previous->font();
+         font.setBold(false);
+         previous->setFont(font);
+-        previous->setForeground(palette().brush(QPalette::PlaceholderText));
++        previous->setForeground(lines_->palette().brush(QPalette::PlaceholderText));
+     }
+     current_ = line;
+     if (auto* item = lines_->item(current_)) {
+         auto font = item->font();
+         font.setBold(true);
+         item->setFont(font);
+-        item->setForeground(palette().brush(QPalette::Text));
++        item->setForeground(lines_->palette().brush(QPalette::Text));
+     }
+     follow(current_ < 0 ? 0 : current_);
+ }
+@@ -245,15 +269,148 @@ bool LyricsPanel::eventFilter(QObject* watched, QEvent* event) {
+ void LyricsPanel::changeEvent(QEvent* event) {
+     QWidget::changeEvent(event);
+     if (event->type() == QEvent::PaletteChange) {
+-        recolor();
++        applyAppearance();
++    }
++}
++
++void LyricsPanel::editAppearance() {
++    auto* dialog = new QDialog(this);
++    dialog->setObjectName(QStringLiteral("lyrics-appearance-dialog"));
++    dialog->setWindowTitle(QStringLiteral("Lyrics appearance"));
++    dialog->setAttribute(Qt::WA_DeleteOnClose);
++    auto* form = new QFormLayout(dialog);
++    const QSettings settings;
++    const auto colorChoice = [dialog, &settings](const QString& key, const QString& name,
++                                                 const bool background) {
++        auto* choice = new QComboBox(dialog);
++        choice->setObjectName(name);
++        choice->setEditable(true);
++        choice->setInsertPolicy(QComboBox::NoInsert);
++        choice->addItem(QStringLiteral("Theme default"), QString{});
++        choice->addItem(QStringLiteral("Black"), QStringLiteral("#000000"));
++        choice->addItem(QStringLiteral("White"), QStringLiteral("#ffffff"));
++        if (background) {
++            choice->addItem(QStringLiteral("Navy"), QStringLiteral("#000080"));
++            choice->addItem(QStringLiteral("Charcoal"), QStringLiteral("#202124"));
++            choice->addItem(QStringLiteral("Cream"), QStringLiteral("#fff8e7"));
++        }
++        const auto kept = settings.value(key).toString();
++        const auto index = choice->findData(kept);
++        if (index >= 0) {
++            choice->setCurrentIndex(index);
++        } else {
++            choice->setEditText(kept);
++        }
++        choice->setToolTip(QStringLiteral("Choose a preset or type a color name or #RRGGBB"));
++        return choice;
++    };
++    auto* background =
++        colorChoice(QStringLiteral("lyrics/background"), QStringLiteral("lyrics-background"), true);
++    auto* text = colorChoice(QStringLiteral("lyrics/text-color"),
++                             QStringLiteral("lyrics-text-color"), false);
++    const auto colorRow = [dialog](QComboBox* choice) {
++        auto* row = new QWidget(dialog);
++        auto* layout = new QHBoxLayout(row);
++        layout->setContentsMargins(0, 0, 0, 0);
++        layout->addWidget(choice, 1);
++        auto* pick = new QPushButton(QStringLiteral("Custom…"), row);
++        layout->addWidget(pick);
++        connect(pick, &QPushButton::clicked, dialog, [dialog, choice] {
++            const QColor initial(color_value(choice));
++            const auto selected =
++                QColorDialog::getColor(initial, dialog, QStringLiteral("Choose lyrics color"));
++            if (selected.isValid()) {
++                choice->setEditText(selected.name());
++            }
++        });
++        return row;
++    };
++    form->addRow(QStringLiteral("Background"), colorRow(background));
++    form->addRow(QStringLiteral("Text color"), colorRow(text));
++    auto* size = new QSpinBox(dialog);
++    size->setObjectName(QStringLiteral("lyrics-font-size"));
++    size->setRange(0, 72);
++    size->setSpecialValueText(QStringLiteral("Theme default"));
++    size->setSuffix(QStringLiteral(" pt"));
++    size->setValue(
++        std::clamp(settings.value(QStringLiteral("lyrics/font-size"), 0).toInt(), 0, 72));
++    form->addRow(QStringLiteral("Font size"), size);
++    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel |
++                                             QDialogButtonBox::RestoreDefaults,
++                                         dialog);
++    form->addRow(buttons);
++    const auto validate = [=] {
++        const auto bg = color_value(background);
++        const auto fg = color_value(text);
++        buttons->button(QDialogButtonBox::Ok)
++            ->setEnabled((bg.isEmpty() || QColor(bg).isValid()) &&
++                         (fg.isEmpty() || QColor(fg).isValid()));
++    };
++    connect(background, &QComboBox::currentTextChanged, dialog, validate);
++    connect(text, &QComboBox::currentTextChanged, dialog, validate);
++    connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, dialog, [=] {
++        background->setCurrentIndex(0);
++        text->setCurrentIndex(0);
++        size->setValue(0);
++    });
++    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
++    connect(buttons, &QDialogButtonBox::accepted, dialog, [=, this] {
++        QSettings saved;
++        saved.setValue(QStringLiteral("lyrics/background"), color_value(background));
++        saved.setValue(QStringLiteral("lyrics/text-color"), color_value(text));
++        saved.setValue(QStringLiteral("lyrics/font-size"), size->value());
++        applyAppearance();
++        dialog->accept();
++    });
++    validate();
++    dialog->open();
++}
++
++void LyricsPanel::applyAppearance() {
++    if (lines_ == nullptr) {
++        return;
++    }
++    const QSettings settings;
++    auto colors = palette();
++    const QColor background(settings.value(QStringLiteral("lyrics/background")).toString());
++    const QColor text(settings.value(QStringLiteral("lyrics/text-color")).toString());
++    if (background.isValid()) {
++        colors.setColor(QPalette::Base, background);
++    }
++    if (text.isValid()) {
++        colors.setColor(QPalette::Text, text);
+     }
++    if (background.isValid() || text.isValid()) {
++        const auto fg = colors.color(QPalette::Text);
++        const auto bg = colors.color(QPalette::Base);
++        colors.setColor(QPalette::PlaceholderText, QColor((fg.red() * 3 + bg.red() * 2) / 5,
++                                                          (fg.green() * 3 + bg.green() * 2) / 5,
++                                                          (fg.blue() * 3 + bg.blue() * 2) / 5));
++    }
++    lines_->setPalette(colors);
++    auto lyrics_font = font();
++    const auto size =
++        std::clamp(settings.value(QStringLiteral("lyrics/font-size"), 0).toInt(), 0, 72);
++    if (size > 0) {
++        lyrics_font.setPointSize(size);
++    }
++    lines_->setFont(lyrics_font);
++    // Explicit per-line bold fonts must adopt the new size too.
++    for (int row = 0; row < lines_->count(); ++row) {
++        auto line_font = lyrics_font;
++        line_font.setBold(synced_ && row == current_);
++        lines_->item(row)->setFont(line_font);
++    }
++    recolor();
++    scroll_->stop();
++    lines_->doItemsLayout();
+ }
+ 
+ void LyricsPanel::recolor() {
+     for (int row = 0; row < lines_->count(); ++row) {
+         const bool dim = message_ || (synced_ && row != current_);
+         lines_->item(row)->setForeground(
+-            palette().brush(dim ? QPalette::PlaceholderText : QPalette::Text));
++            lines_->palette().brush(dim ? QPalette::PlaceholderText : QPalette::Text));
+     }
+ }
+ 
+diff --git a/src/bench/lyrics_panel.hpp b/src/bench/lyrics_panel.hpp
+index 1f68383c..7b6cc42b 100644
+--- a/src/bench/lyrics_panel.hpp
++++ b/src/bench/lyrics_panel.hpp
+@@ -51,6 +51,8 @@ class LyricsPanel final : public QWidget {
+     bool eventFilter(QObject* watched, QEvent* event) override;
+ 
+   private:
++    void editAppearance();
++    void applyAppearance();
+     void highlight(int line);
+     // Every line in the colour it has now: a scheme changed under them.
+     void recolor();
+diff --git a/tests/bench_main_window_test.hpp b/tests/bench_main_window_test.hpp
+index 91ad2ca2..dabf49dc 100644
+--- a/tests/bench_main_window_test.hpp
++++ b/tests/bench_main_window_test.hpp
+@@ -550,6 +550,7 @@ class BenchMainWindowTest final : public QObject {
+     void mprisOrderAndCoverFollowTheWorkspace();
+     void longJobsKeepTheComputerAwake();
+     void lyricsPanelFollowsThePosition();
++    void lyricsAppearanceIsSavedAndApplied();
+     void windowListTabsCloseFromTheirButtons();
+     void localListOrderingActionsRespectAuthorityAndPersist();
+     void portablePlaylistImportsPreserveAuthorityAndPersist();
+diff --git a/tests/bench_main_window_test_7.cpp b/tests/bench_main_window_test_7.cpp
+index 0dd460c6..cf6042a2 100644
+--- a/tests/bench_main_window_test_7.cpp
++++ b/tests/bench_main_window_test_7.cpp
+@@ -2,6 +2,9 @@
+ 
+ #include "bench_main_window_test.hpp"
+ 
++#include <QDialogButtonBox>
++#include <QSpinBox>
++
+ namespace trackknife::bench {
+ 
+ void BenchMainWindowTest::metadataStartupPresentsReconciliation() {
+@@ -1230,6 +1233,90 @@ void BenchMainWindowTest::mprisOrderAndCoverFollowTheWorkspace() {
+ 
+ // ADR-0276: the line being sung is highlighted, carried on between the
+ // engine's reports while it plays, and a click on a line seeks there.
++void BenchMainWindowTest::lyricsAppearanceIsSavedAndApplied() {
++    QSettings{}.remove(QStringLiteral("lyrics"));
++    {
++        LyricsPanel panel;
++        panel.show();
++        panel.showLyrics(
++            {.source = "plugin:LRCLIB",
++             .synced = true,
++             .lines = {{.time_ms = 0, .text = "First"}, {.time_ms = 1000, .text = "Second"}},
++             .declared_length_ms = {}});
++        panel.setPosition(0, false);
++        auto* lines = panel.findChild<QListWidget*>(QStringLiteral("lyrics-lines"));
++        auto* appearance = panel.findChild<QToolButton*>(QStringLiteral("lyrics-appearance"));
++        QVERIFY(lines && appearance);
++        QTest::mouseClick(appearance, Qt::LeftButton);
++        auto* dialog = panel.findChild<QDialog*>(QStringLiteral("lyrics-appearance-dialog"));
++        QVERIFY(dialog);
++        auto* background = dialog->findChild<QComboBox*>(QStringLiteral("lyrics-background"));
++        auto* text = dialog->findChild<QComboBox*>(QStringLiteral("lyrics-text-color"));
++        auto* size = dialog->findChild<QSpinBox*>(QStringLiteral("lyrics-font-size"));
++        auto* buttons = dialog->findChild<QDialogButtonBox*>();
++        QVERIFY(background && text && size && buttons);
++        background->setCurrentIndex(background->findText(QStringLiteral("Navy")));
++        text->setCurrentIndex(text->findText(QStringLiteral("White")));
++        size->setValue(24);
++        QTest::mouseClick(buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
++        QCOMPARE(lines->palette().color(QPalette::Base), QColor("#000080"));
++        QCOMPARE(lines->item(0)->foreground().color(), QColor(Qt::white));
++        QVERIFY(lines->item(0)->font().bold());
++        QCOMPARE(lines->item(0)->font().pointSize(), 24);
++        QVERIFY(lines->item(1)->foreground().color() != QColor(Qt::white));
++        panel.seekTo(1200);
++        QCOMPARE(lines->item(1)->foreground().color(), QColor(Qt::white));
++        QCOMPARE(lines->item(1)->font().pointSize(), 24);
++        QVERIFY(lines->item(1)->font().bold());
++        panel.showLyrics({.source = "tag:LYRICS",
++                          .synced = false,
++                          .lines = {{.time_ms = {}, .text = "Plain"}},
++                          .declared_length_ms = {}});
++        QCOMPARE(lines->item(0)->foreground().color(), QColor(Qt::white));
++    }
++    {
++        LyricsPanel panel;
++        panel.show();
++        auto* lines = panel.findChild<QListWidget*>(QStringLiteral("lyrics-lines"));
++        QCOMPARE(lines->palette().color(QPalette::Base), QColor("#000080"));
++        QCOMPARE(lines->font().pointSize(), 24);
++        const auto open = [&] {
++            QTest::mouseClick(panel.findChild<QToolButton*>(QStringLiteral("lyrics-appearance")),
++                              Qt::LeftButton);
++            return panel.findChild<QDialog*>(QStringLiteral("lyrics-appearance-dialog"));
++        };
++        auto* dialog = open();
++        QVERIFY(dialog);
++        auto* background = dialog->findChild<QComboBox*>(QStringLiteral("lyrics-background"));
++        auto* text = dialog->findChild<QComboBox*>(QStringLiteral("lyrics-text-color"));
++        auto* buttons = dialog->findChild<QDialogButtonBox*>();
++        background->setEditText(QStringLiteral("not a color"));
++        QVERIFY(!buttons->button(QDialogButtonBox::Ok)->isEnabled());
++        background->setEditText(QStringLiteral("#123456"));
++        QVERIFY(buttons->button(QDialogButtonBox::Ok)->isEnabled());
++        text->setCurrentIndex(text->findText(QStringLiteral("Black")));
++        QTest::mouseClick(buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
++        QCOMPARE(lines->palette().color(QPalette::Base), QColor("#123456"));
++        QCOMPARE(lines->palette().color(QPalette::Text), QColor(Qt::black));
++        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
++        dialog = open();
++        QVERIFY(dialog);
++        background = dialog->findChild<QComboBox*>(QStringLiteral("lyrics-background"));
++        background->setCurrentIndex(0);
++        dialog->reject();
++        QCOMPARE(lines->palette().color(QPalette::Base), QColor("#123456"));
++        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
++        dialog = open();
++        QVERIFY(dialog);
++        buttons = dialog->findChild<QDialogButtonBox*>();
++        QTest::mouseClick(buttons->button(QDialogButtonBox::RestoreDefaults), Qt::LeftButton);
++        QTest::mouseClick(buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
++        QCOMPARE(lines->palette().color(QPalette::Base), panel.palette().color(QPalette::Base));
++        QCOMPARE(lines->font().pointSizeF(), panel.font().pointSizeF());
++    }
++    QSettings{}.remove(QStringLiteral("lyrics"));
++}
++
+ void BenchMainWindowTest::lyricsPanelFollowsThePosition() {
+     LyricsPanel panel;
+     panel.resize(300, 400);
+diff --git a/docs/feature-matrix.md b/docs/feature-matrix.md
+--- a/docs/feature-matrix.md
++++ b/docs/feature-matrix.md
+@@ -93,7 +93,7 @@
+ | Track and album ratings | Implemented | 0–10 scale (ADR-0179), stored in the engine. Optionally written into files as `FMPS_RATING` and MP3 POPM (ADR-0237), with a plain 0–10 copy in a backup tag of the user's naming (ADR-0245). Rated from the window's header too -- five stars beside what plays, half and whole, on the engine of the list it plays from -- and the Rate menu closes on a click, its values one mark at most (tested in `rating-stars`). |
+ | Album shuffle, history, and resume | Implemented, bounded | Listening statistics, paused resume including Up Next, one-shot and continuous album shuffle, `HISTORY(...)` predicates and history sorting (ADRs 0207–0216), per engine. Calendar-relative time operators remain open. |
+ | MPRIS/media keys/notifications | Implemented | MPRIS and media keys control the engine that plays (ADR-0135); opt-in track-change notifications (ADRs 0144, 0195). The playing album's cover reaches both, as an `mpris:artUrl` and a notification image, from a file written once per album into the cache. LoopStatus and Shuffle map to the modes both ways: repeat and single loop the track, repeat the list, random or album random shuffle. On macOS the same session is Now Playing (media keys, Bluetooth headsets, Control Center) and notifications go through the notification center, shown only for `Melody.app` (ADR-0275). Callback lifetime, repeated transport commands, headset pause delivery and late callbacks after destruction are covered by `now-playing-macos`; physical AirPods ear/head detection remains to be checked on hardware with automatic detection enabled. |
+-| Lyrics | Implemented, bounded | The engine reads them where the files are -- an `.lrc` beside the track, ID3 `SYLT`, or the `LYRICS`/`UNSYNCEDLYRICS` tags, synced preferred -- through `catalogue.lyrics` (protocol level 9), and the Lyrics panel (Ctrl+Shift+L) highlights the line being sung and seeks to a clicked line (ADR-0276; tested in `lyrics`, `engine-methods`, `remote-catalogue`, `bench-main-window`). The tagger edits `LYRICS` in a text box of many lines, written as `USLT`, `©lyr` or the Vorbis/APE field. Fetching from the internet and writing `.lrc` files remain open. |
++| Lyrics | Implemented, bounded | The Lyrics panel’s Aa button sets saved background and text colors (presets or custom), and font size; Restore Defaults follows the theme (`lyricsAppearanceIsSavedAndApplied`). The engine reads them where the files are -- an `.lrc` beside the track, ID3 `SYLT`, or the `LYRICS`/`UNSYNCEDLYRICS` tags, synced preferred -- through `catalogue.lyrics` (protocol level 9), and the Lyrics panel (Ctrl+Shift+L) highlights the line being sung and seeks to a clicked line (ADR-0276; tested in `lyrics`, `engine-methods`, `remote-catalogue`, `bench-main-window`). The tagger edits `LYRICS` in a text box of many lines, written as `USLT`, `©lyr` or the Vorbis/APE field. Fetching from the internet and writing `.lrc` files remain open. |
+ 
+ Evidence: [unified engine](unified-engine.md), [melody.md](melody.md),
+ [local library](local-library.md), [playback](playback-library-conversion.md),

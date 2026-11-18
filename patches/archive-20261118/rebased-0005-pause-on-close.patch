@@ -1,0 +1,67 @@
+diff --git a/src/bench/bench_main_window.cpp b/src/bench/bench_main_window.cpp
+--- a/src/bench/bench_main_window.cpp
++++ b/src/bench/bench_main_window.cpp
+@@ -22,6 +22,7 @@
+ #include <QMimeData>
+ #include <QMouseEvent>
+ #include <QPointer>
++#include <QSettings>
+ #include <QSplitter>
+ #include <QTabBar>
+ #include <QTabWidget>
+@@ -91,6 +92,17 @@
+         if (properties != nullptr && !properties->close()) {
+             event->ignore();
+             return;
++        }
++    }
++    // ADR-0349: asked to, what plays on any engine this window follows --
++    // this computer's or a server's -- pauses as the window closes. Sent
++    // now; each connection waits for its commands as it goes.
++    if (QSettings{}.value(QStringLiteral("playback/pause-on-close"), false).toBool()) {
++        for (const auto& engine : engines_) {
++            if (engine->playback != nullptr && engine->playback->active() &&
++                engine->playback->state().status == QStringLiteral("playing")) {
++                engine->playback->pause();
++            }
+         }
+     }
+     stopBackgroundWork();
+diff --git a/src/bench/settings_dialog.cpp b/src/bench/settings_dialog.cpp
+--- a/src/bench/settings_dialog.cpp
++++ b/src/bench/settings_dialog.cpp
+@@ -248,12 +248,22 @@
+     playback_layout->setSpacing(16);
+     auto* resume_note =
+         new QLabel(QStringLiteral("The engine plays the music and keeps its queue: closing this "
+-                                  "window never interrupts it, and an engine that restarts "
++                                  "window does not interrupt it unless asked below, and an "
++                                  "engine that restarts "
+                                   "restores its queue, paused."),
+                    playback);
+     resume_note->setWordWrap(true);
+     resume_note->setForegroundRole(QPalette::PlaceholderText);
+     playback_layout->addWidget(resume_note);
++    // ADR-0349: closing the window pauses what plays, wherever it plays.
++    auto* pause_on_close =
++        new QCheckBox(QStringLiteral("Pause the music when Melody closes"), playback);
++    pause_on_close->setObjectName(QStringLiteral("bench-settings-pause-on-close"));
++    pause_on_close->setToolTip(QStringLiteral(
++        "Closing or quitting Melody pauses what plays on every engine it is connected to -- "
++        "this computer's or a server's -- for everyone listening to it."));
++    bind(pause_on_close, "playback/pause-on-close");
++    playback_layout->addWidget(pause_on_close);
+     auto* buffer_form = new QFormLayout;
+     buffer_form->setVerticalSpacing(12);
+     buffer_profile_ = new QComboBox(playback);
+diff --git a/src/workspace/settings_session.cpp b/src/workspace/settings_session.cpp
+--- a/src/workspace/settings_session.cpp
++++ b/src/workspace/settings_session.cpp
+@@ -82,6 +82,7 @@
+     values_.insert(buffer_capacity_key, std::clamp(capacity, 10, 10000));
+     values_.insert(buffer_threshold_key, std::clamp(threshold, 1, 10000));
+     setValue(buffer_profile_key, profile);
++    read(QStringLiteral("playback/pause-on-close"), false);
+     read(preamp_with_key, 0.0);
+     read(preamp_without_key, 0.0);
+     read(QLatin1String(SettingsKeys::ratings_in_tags_key), false);

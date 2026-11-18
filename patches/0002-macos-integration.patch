@@ -1,0 +1,1405 @@
+diff --git a/plugins/README.md b/plugins/README.md
+index b47f94f9..75634a6d 100644
+--- a/plugins/README.md
++++ b/plugins/README.md
+@@ -14,4 +14,5 @@ together's server is melody-together, which is part of Melody.
+ | [`lrclib`](lrclib) | Lyrics from lrclib.net, synced where it has them, when the files have none -- kept a month. |
+ | [`about`](about) | A panel about the playing artist and album: the artist's photo, Wikipedia's summaries, where and since when, the album's date, kind and label, and links -- to Discogs, Bandcamp, Rate Your Music and AllMusic too -- from MusicBrainz, Wikidata and Wikipedia, kept a week. Either half can be turned off. Beneath them, the artist's albums missing from the library, from MusicBrainz -- or Discogs, with a token. |
+ | [`together`](together) | Listen along with friends (ADR-0302): host a room on your melody-together server, or join one with an invite, from Workspace › Run; a panel shows what plays, who listens and the invite. |
++| [`locate`](locate) | The playing track's file -- from Workspace › Run or the command palette -- or the tracks chosen, shown in the file manager: the system's (Finder on macOS, the file selected), Tandem, or a command of your own; an engine's music folder mapped to where it is mounted here. |
+ | [`scripts`](scripts) | Your own shell commands, run for each new album, when the library changed, every so many minutes, when Melody starts, or by hand from Workspace › Run. |
+diff --git a/src/bench/bench_lyrics.cpp b/src/bench/bench_lyrics.cpp
+index abb77833..f70a4027 100644
+--- a/src/bench/bench_lyrics.cpp
++++ b/src/bench/bench_lyrics.cpp
+@@ -48,11 +48,27 @@ void BenchMainWindow::buildLyrics() {
+     connect(panels, &QAction::triggered, this, &BenchMainWindow::togglePanels);
+     addAction(panels);
+     watchSidePanel(lyrics_dock_);
++
++    // The one in front kept, for the next window -- not those brought there
++    // while the panels are made and tabbed.
++    const QSettings settings;
++    side_panel_front_ = settings.value(QStringLiteral("panels/start")).toString();
++    if (side_panel_front_.isEmpty()) {
++        side_panel_front_ = settings.value(QStringLiteral("panels/front")).toString();
++    }
++    connect(this, &QMainWindow::tabifiedDockWidgetActivated, this, [this](QDockWidget* dock) {
++        if (!arranging_side_panels_ && side_panel_front_.isEmpty() &&
++            dynamic_cast<AnimatedPanelDock*>(dock) != nullptr) {
++            QSettings{}.setValue(QStringLiteral("panels/front"), dock->objectName());
++        }
++    });
+ }
+ 
+ void BenchMainWindow::watchSidePanel(QDockWidget* dock) {
+-    connect(dock, &QDockWidget::visibilityChanged, this,
+-            [this] { QTimer::singleShot(0, this, &BenchMainWindow::refreshPanelsButton); });
++    connect(dock, &QDockWidget::visibilityChanged, this, [this] {
++        QTimer::singleShot(0, this, &BenchMainWindow::refreshPanelsButton);
++        QTimer::singleShot(0, this, &BenchMainWindow::arrangeSidePanelTabs);
++    });
+ }
+ 
+ void BenchMainWindow::refreshPanelsButton() {
+@@ -84,12 +100,21 @@ void BenchMainWindow::togglePanels() {
+     const bool shown = std::ranges::any_of(
+         panels, [](const AnimatedPanelDock* panel) { return panel->isVisible(); });
+     QSettings{}.setValue(QStringLiteral("panels/shown"), !shown);
++    // Tabs going one after another bring the rest to the front in turn:
++    // not the one in front, kept.
++    arranging_side_panels_ = true;
+     for (auto* panel : panels) {
+         if (panel->isVisible() == shown) {
+             panel->setVisible(!shown);
+         }
+     }
++    arranging_side_panels_ = false;
+     if (!shown) {
++        // Each comes to the front as it shows: the one in front before is
++        // brought back once they all have.
++        if (side_panel_front_.isEmpty()) {
++            side_panel_front_ = QSettings{}.value(QStringLiteral("panels/front")).toString();
++        }
+         QTimer::singleShot(0, this, &BenchMainWindow::tabOpenSidePanels);
+         // In sight again: each asked about what plays now.
+         refreshLyrics(plugin_panel_state_);
+diff --git a/src/bench/bench_main_window.cpp b/src/bench/bench_main_window.cpp
+index 9b19ca6c..06ba0e2a 100644
+--- a/src/bench/bench_main_window.cpp
++++ b/src/bench/bench_main_window.cpp
+@@ -22,6 +22,7 @@
+ #include <QMimeData>
+ #include <QMouseEvent>
+ #include <QPointer>
++#include <QSettings>
+ #include <QSplitter>
+ #include <QTabBar>
+ #include <QTabWidget>
+@@ -93,6 +94,17 @@ void BenchMainWindow::closeEvent(QCloseEvent* event) {
+             return;
+         }
+     }
++    // ADR-0349: asked to, what plays on any engine this window follows --
++    // this computer's or a server's -- pauses as the window closes. Sent
++    // now; each connection waits for its commands as it goes.
++    if (QSettings{}.value(QStringLiteral("playback/pause-on-close"), false).toBool()) {
++        for (const auto& engine : engines_) {
++            if (engine->playback != nullptr && engine->playback->active() &&
++                engine->playback->state().status == QStringLiteral("playing")) {
++                engine->playback->pause();
++            }
++        }
++    }
+     stopBackgroundWork();
+     persistNow(true);
+     event->accept();
+diff --git a/src/bench/bench_main_window.hpp b/src/bench/bench_main_window.hpp
+index 9932da18..972298a1 100644
+--- a/src/bench/bench_main_window.hpp
++++ b/src/bench/bench_main_window.hpp
+@@ -465,16 +465,20 @@ class BenchMainWindow final : public QMainWindow, public WorkspaceView {
+     // after the window opens with those open before, and after the
+     // plugins' are made again.
+     void tabOpenSidePanels();
++    // The side panels' tabs in the order they were dragged to
++    // (`panels/order`), and in front the one Settings chose
++    // (`panels/start`), else the one in front when the window closed
++    // (`panels/front`) -- after the window opens, Panels shows them again,
++    // or the plugins' are made again.
++    void arrangeSidePanelTabs();
++    void keepSidePanelOrder(const QTabBar* bar);
++    bool arranging_side_panels_{false};
++    // The panel to bring to the front once the panels show; until then
++    // which comes to the front is not kept.
++    QString side_panel_front_;
+     void refreshPluginPanels(const EnginePlayback::State& state);
+     void askPluginPanel(PluginPanelDock& slot);
+-    // What a plugin is told of what plays: the track, its length, the
+-    // engine playing it and that engine's music folders.
+-    struct PluginPlaying {
+-        PluginTrack track;
+-        std::optional<std::int64_t> duration_ms;
+-        PluginEngine engine;
+-        std::vector<std::string> music_folders;
+-    };
++    // What a plugin is told of what plays.
+     [[nodiscard]] PluginPlaying pluginPlaying(const EnginePlayback::State& state);
+     void showPluginPanelSubject(PluginPanelDock& slot, const PluginTrack& playing);
+     // Runs the panel's program on what plays; its answer drawn unless
+diff --git a/src/bench/bench_plugin_triggers.cpp b/src/bench/bench_plugin_triggers.cpp
+index 496b6ff6..c207679e 100644
+--- a/src/bench/bench_plugin_triggers.cpp
++++ b/src/bench/bench_plugin_triggers.cpp
+@@ -175,10 +175,16 @@ void BenchMainWindow::runPluginTrigger(PluginTriggerRun& slot, const PluginTrigg
+                                          .track_number = {}});
+         }
+     }
++    const bool by_hand = when == PluginTrigger::When::hand;
++    // Run by hand: told what plays, as a panel is.
++    std::optional<PluginPlaying> playing;
++    if (const auto& state = plugin_panel_state_;
++        by_hand && state.status != QStringLiteral("stopped") && !state.entry.isEmpty()) {
++        playing = pluginPlaying(state);
++    }
+     const auto input =
+         pluginTriggerInput(slot.trigger, when, told, pluginAlbums(std::move(tracks), music_folders),
+-                           music_folders, pluginSettings(slot.plugin));
+-    const bool by_hand = when == PluginTrigger::When::hand;
++                           music_folders, pluginSettings(slot.plugin), playing);
+     const auto label = slot.trigger.label.isEmpty() ? slot.plugin.title : slot.trigger.label;
+     if (by_hand) {
+         showMessage(QStringLiteral("%1…").arg(label), 0);
+diff --git a/src/bench/bench_plugins.cpp b/src/bench/bench_plugins.cpp
+index c7444a09..b792b1a5 100644
+--- a/src/bench/bench_plugins.cpp
++++ b/src/bench/bench_plugins.cpp
+@@ -20,8 +20,10 @@
+ #include <QPointer>
+ #include <QSettings>
+ #include <QStatusBar>
++#include <QTabBar>
+ #include <QTimer>
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ namespace trackknife::bench {
+@@ -180,6 +182,11 @@ void BenchMainWindow::addLibraryPluginActions(LocalLibraryPanel* panel, const En
+ }
+ 
+ void BenchMainWindow::buildPluginPanels() {
++    // Gone and made again, each brings another to the front: the one in
++    // front before is brought back once they all are there.
++    if (side_panel_front_.isEmpty()) {
++        side_panel_front_ = QSettings{}.value(QStringLiteral("panels/front")).toString();
++    }
+     // Open before, open after: a panel made again is not one closed.
+     QSet<QString> open;
+     for (auto& slot : plugin_panels_) {
+@@ -267,6 +274,105 @@ void BenchMainWindow::tabOpenSidePanels() {
+             }
+         }
+     }
++    arrangeSidePanelTabs();
++}
++
++namespace {
++
++// The side panels a tab bar of the window's shows, in its order: Qt keeps a
++// tab bar for each group of docks tabbed together, each tab's data the dock
++// it stands for. Empty for any other tab bar, and for one left over.
++QList<QDockWidget*> sidePanelTabs(const QMainWindow* window, const QTabBar* bar) {
++    QList<QDockWidget*> tabs;
++    const auto docks = window->findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly);
++    for (int index = 0; index < bar->count(); ++index) {
++        const auto id = bar->tabData(index).value<quintptr>();
++        const auto dock = std::ranges::find_if(docks, [id](const QDockWidget* dock) {
++            return reinterpret_cast<quintptr>(dock) == id &&
++                   dynamic_cast<const AnimatedPanelDock*>(dock) != nullptr;
++        });
++        if (dock == docks.end()) {
++            return {};
++        }
++        tabs.push_back(*dock);
++    }
++    return tabs;
++}
++
++} // namespace
++
++void BenchMainWindow::arrangeSidePanelTabs() {
++    // A tab bar Qt makes when the window is next laid out.
++    if (auto* layout = this->layout(); layout != nullptr) {
++        layout->activate();
++    }
++    arranging_side_panels_ = true;
++    const auto order = QSettings{}.value(QStringLiteral("panels/order")).toStringList();
++    const auto rank = [&order](const QDockWidget* dock) {
++        const auto at = order.indexOf(dock->objectName());
++        return at < 0 ? order.size() : at;
++    };
++    for (auto* bar : findChildren<QTabBar*>(Qt::FindDirectChildrenOnly)) {
++        auto tabs = sidePanelTabs(this, bar);
++        if (tabs.isEmpty()) {
++            continue;
++        }
++        if (!bar->property("bench-side-panels").toBool()) {
++            bar->setProperty("bench-side-panels", true);
++            connect(bar, &QTabBar::tabMoved, this, [this, bar] {
++                if (!arranging_side_panels_) {
++                    keepSidePanelOrder(bar);
++                }
++            });
++        }
++        // Moved on the bar, as a drag moves them: Qt's layout follows.
++        auto wanted = tabs;
++        std::ranges::stable_sort(wanted, {}, rank);
++        for (qsizetype index = 0; index < wanted.size(); ++index) {
++            const auto at = sidePanelTabs(this, bar).indexOf(wanted[index]);
++            if (at >= 0 && at != index) {
++                bar->moveTab(static_cast<int>(at), static_cast<int>(index));
++            }
++        }
++    }
++    if (!side_panel_front_.isEmpty()) {
++        const auto docks = findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly);
++        if (std::ranges::any_of(docks, [](const QDockWidget* dock) {
++                return dynamic_cast<const AnimatedPanelDock*>(dock) != nullptr && dock->isVisible();
++            })) {
++            if (auto* front = findChild<QDockWidget*>(side_panel_front_);
++                front != nullptr && front->isVisible()) {
++                // And again once what is queued has run: a panel joining
++                // the tabs comes to the front then too.
++                front->raise();
++                QTimer::singleShot(0, front, [front] { front->raise(); });
++            }
++            side_panel_front_.clear();
++        }
++    }
++    arranging_side_panels_ = false;
++}
++
++void BenchMainWindow::keepSidePanelOrder(const QTabBar* bar) {
++    QStringList shown;
++    for (const auto* dock : sidePanelTabs(this, bar)) {
++        shown << dock->objectName();
++    }
++    if (shown.isEmpty()) {
++        return;
++    }
++    // The tabs on this bar take the places they had among all the panels
++    // ever ordered, in their new order; those not on it keep theirs.
++    QSettings settings;
++    QStringList order;
++    qsizetype next = 0;
++    for (const auto& name : settings.value(QStringLiteral("panels/order")).toStringList()) {
++        order << (shown.contains(name) ? shown.at(next++) : name);
++    }
++    for (; next < shown.size(); ++next) {
++        order << shown.at(next);
++    }
++    settings.setValue(QStringLiteral("panels/order"), order);
+ }
+ 
+ void BenchMainWindow::refreshPluginPanels(const EnginePlayback::State& state) {
+@@ -437,7 +543,7 @@ void BenchMainWindow::showPluginPanelOutcome(PluginPanelDock& slot, QObject* con
+     }
+ }
+ 
+-BenchMainWindow::PluginPlaying BenchMainWindow::pluginPlaying(const EnginePlayback::State& state) {
++PluginPlaying BenchMainWindow::pluginPlaying(const EnginePlayback::State& state) {
+     PluginPlaying told{.track = PluginTrack{.path = state.path.toStdString(),
+                                             .title = {},
+                                             .artist = {},
+diff --git a/src/bench/settings_dialog.cpp b/src/bench/settings_dialog.cpp
+index 06a5d6ed..40eda706 100644
+--- a/src/bench/settings_dialog.cpp
++++ b/src/bench/settings_dialog.cpp
+@@ -208,6 +208,28 @@ SettingsDialog::SettingsDialog(QWidget* parent, OutputProfileStore profile_store
+     panel_animations_->setObjectName(QStringLiteral("bench-settings-panel-animations"));
+     bind(panel_animations_, "appearance/panel-animations");
+     general_form->addRow(QStringLiteral("Appearance:"), panel_animations_);
++    // The side panel in front when Melody opens: as it was left, or always
++    // the same -- Lyrics or an enabled plugin's.
++    auto* front_panel = new QComboBox(general);
++    front_panel->setObjectName(QStringLiteral("bench-settings-front-panel"));
++    front_panel->setToolTip(
++        QStringLiteral("Which of the side panels is in front when Melody opens. Drag their tabs to "
++                       "order them; the order is kept."));
++    std::vector<SettingsSession::Choice> fronts{
++        {.label = QStringLiteral("The one in front when Melody closed"), .value = QString{}},
++        {.label = QStringLiteral("Lyrics"), .value = QStringLiteral("bench-lyrics")}};
++    for (const auto& found : discoverPlugins()) {
++        if (!found.plugin || !pluginEnabled(found.name)) {
++            continue;
++        }
++        for (const auto& panel : found.plugin->panels) {
++            fronts.push_back(
++                {.label = panel.label,
++                 .value = QStringLiteral("bench-plugin-panel-%1-%2").arg(found.name, panel.id)});
++        }
++    }
++    bind(front_panel, fronts, "panels/start");
++    general_form->addRow(QStringLiteral("Panel in front:"), front_panel);
+     // An artist's initials in the library on a tile of the name's colour, as
+     // an album without a cover is drawn; off, a quiet grey one.
+     auto* coloured_initials =
+@@ -248,12 +270,22 @@ SettingsDialog::SettingsDialog(QWidget* parent, OutputProfileStore profile_store
+     playback_layout->setSpacing(16);
+     auto* resume_note =
+         new QLabel(QStringLiteral("The engine plays the music and keeps its queue: closing this "
+-                                  "window never interrupts it, and an engine that restarts "
++                                  "window does not interrupt it unless asked below, and an "
++                                  "engine that restarts "
+                                   "restores its queue, paused."),
+                    playback);
+     resume_note->setWordWrap(true);
+     resume_note->setForegroundRole(QPalette::PlaceholderText);
+     playback_layout->addWidget(resume_note);
++    // ADR-0349: closing the window pauses what plays, wherever it plays.
++    auto* pause_on_close =
++        new QCheckBox(QStringLiteral("Pause the music when Melody closes"), playback);
++    pause_on_close->setObjectName(QStringLiteral("bench-settings-pause-on-close"));
++    pause_on_close->setToolTip(QStringLiteral(
++        "Closing or quitting Melody pauses what plays on every engine it is connected to -- "
++        "this computer's or a server's -- for everyone listening to it."));
++    bind(pause_on_close, "playback/pause-on-close");
++    playback_layout->addWidget(pause_on_close);
+     auto* buffer_form = new QFormLayout;
+     buffer_form->setVerticalSpacing(12);
+     buffer_profile_ = new QComboBox(playback);
+diff --git a/src/convert/include/trackknife/convert/convert.hpp b/src/convert/include/trackknife/convert/convert.hpp
+index 4b4f2bcd..045380a5 100644
+--- a/src/convert/include/trackknife/convert/convert.hpp
++++ b/src/convert/include/trackknife/convert/convert.hpp
+@@ -88,6 +88,9 @@ struct ConvertedAudioFile {
+     int channels{0};
+     // Verified duration of the written output, in output-rate samples.
+     std::int64_t duration_samples{0};
++    // Damaged packets of the source passed over while decoding it (ADR-0354);
++    // their few milliseconds are missing from the output.
++    std::uint64_t damaged_source_packets{0U};
+ 
+     friend bool operator==(const ConvertedAudioFile&, const ConvertedAudioFile&) = default;
+ };
+diff --git a/src/convert/src/convert.cpp b/src/convert/src/convert.cpp
+index e5ea0678..27fe0e1e 100644
+--- a/src/convert/src/convert.cpp
++++ b/src/convert/src/convert.cpp
+@@ -1042,6 +1042,16 @@ core::Result<ConvertedAudioFile> convert_audio_file(const AudioConversionRequest
+         }
+         verified_frames += static_cast<std::int64_t>((*chunk)->frame_count(output_channels));
+     }
++    // What was just written is held to more than a source is: not one of its
++    // packets may need passing over (ADR-0354).
++    if (verify->damaged_packets() > 0U) {
++        return std::unexpected(
++            core::Error{.code = core::ErrorCode::invariant,
++                        .message = "converted audio has damaged packets",
++                        .context = {{.key = "path", .value = request.destination_raw_path},
++                                    {.key = "damaged_packets",
++                                     .value = std::to_string(verify->damaged_packets())}}});
++    }
+     const auto expected_output_frames = static_cast<std::int64_t>(std::llround(
+         static_cast<double>(decoded_frames) * output_rate / source_format.sample_rate));
+     const auto tolerance = std::max<std::int64_t>(output_rate / 5, 1);
+@@ -1083,6 +1093,7 @@ core::Result<ConvertedAudioFile> convert_audio_file(const AudioConversionRequest
+         .sample_rate = output_rate,
+         .channels = output_channels,
+         .duration_samples = verified_frames,
++        .damaged_source_packets = decoder->damaged_packets(),
+     };
+ }
+ 
+diff --git a/src/convert/src/preset.cpp b/src/convert/src/preset.cpp
+index e37d87e2..05695d1b 100644
+--- a/src/convert/src/preset.cpp
++++ b/src/convert/src/preset.cpp
+@@ -40,6 +40,18 @@ const std::vector<EncoderPreset>& builtin_encoder_presets() {
+             .vbr_quality = std::nullopt,
+             .sample_format_hint = "s32",
+         },
++        {
++            .id = "opus-128",
++            .version = 1,
++            .display_name = "Opus 128 kbps",
++            .codec_name = "libopus",
++            .container_name = "opus",
++            .file_extension = "opus",
++            .lossless = false,
++            .bit_rate = 128'000,
++            .vbr_quality = std::nullopt,
++            .sample_format_hint = {},
++        },
+         {
+             .id = "opus-192",
+             .version = 1,
+diff --git a/src/core/include/trackknife/core/atomic_rename.hpp b/src/core/include/trackknife/core/atomic_rename.hpp
+index 5d949ec4..f5ba344d 100644
+--- a/src/core/include/trackknife/core/atomic_rename.hpp
++++ b/src/core/include/trackknife/core/atomic_rename.hpp
+@@ -33,8 +33,9 @@ enum class NoReplacePublishMethod : std::uint8_t {
+ // A hidden sibling of `target` to write before renaming it into place:
+ // ".NAME.LABEL-RANDOM" in the same folder. NAME is the target's, shortened
+ // -- never inside a UTF-8 character -- only as far as needed for the whole
+-// to stay within the 255 bytes a file name may have: a target's own name
+-// can be that long, and a sibling named after all of it could not be made.
++// to stay within 240 bytes: a target's own name can be as long as the 255
++// bytes a file name may have, a sibling named after all of it could not be
++// made, and over SMB one of 254 or 255 bytes cannot be renamed.
+ [[nodiscard]] std::filesystem::path temporary_sibling(const std::filesystem::path& target,
+                                                       std::string_view label);
+ 
+diff --git a/src/core/src/atomic_rename.cpp b/src/core/src/atomic_rename.cpp
+index dfc6c731..bdcf5b4a 100644
+--- a/src/core/src/atomic_rename.cpp
++++ b/src/core/src/atomic_rename.cpp
+@@ -91,7 +91,11 @@ Result<NoReplacePublishMethod> publish_no_replace_at(const int source_dir_fd,
+ 
+ std::filesystem::path temporary_sibling(const std::filesystem::path& target,
+                                         const std::string_view label) {
+-    constexpr std::size_t longest_name = 255U;
++    // Short of the 255 bytes a file name may have: over SMB, macOS cannot
++    // rename to or from a name of 254 or 255 bytes ("File name too long"),
++    // though it makes one -- a temporary named to the limit is never
++    // published.
++    constexpr std::size_t longest_name = 240U;
+     const auto suffix = "." + std::string{label} + "-" + StableId::random().to_string();
+     auto name = target.filename().native();
+     const auto room = longest_name - 1U - std::min(suffix.size(), longest_name - 1U);
+diff --git a/src/engine/src/convert_methods.cpp b/src/engine/src/convert_methods.cpp
+index 0d92f693..782afe7f 100644
+--- a/src/engine/src/convert_methods.cpp
++++ b/src/engine/src/convert_methods.cpp
+@@ -300,11 +300,16 @@ void register_convert_jobs(JobCatalog& jobs, LocalCatalogue& catalogue) {
+             }
+             for (const auto& item : scanned->items) {
+                 const bool made = item.state == convert::ConversionScanState::converted;
+-                files.push_back(
+-                    Json{{"source", protocol::encode_raw_path(item.source_raw_path)},
+-                         {"target", protocol::encode_raw_path(item.destination_raw_path)},
+-                         {"converted", made},
+-                         {"error", made || !item.issue ? Json() : Json(item.issue->message)}});
++                Json file{{"source", protocol::encode_raw_path(item.source_raw_path)},
++                          {"target", protocol::encode_raw_path(item.destination_raw_path)},
++                          {"converted", made},
++                          {"error", made || !item.issue ? Json() : Json(item.issue->message)}};
++                // Said only when there were any: a source with damaged packets
++                // passed over is converted, and missing their milliseconds.
++                if (made && item.converted && item.converted->damaged_source_packets > 0U) {
++                    file["damaged_packets"] = item.converted->damaged_source_packets;
++                }
++                files.push_back(std::move(file));
+             }
+             return Json{{"result", Json{{"files", std::move(files)},
+                                         {"passed", passed},
+diff --git a/src/formats/include/trackknife/formats/decoder.hpp b/src/formats/include/trackknife/formats/decoder.hpp
+index 0cfedd06..6409be8e 100644
+--- a/src/formats/include/trackknife/formats/decoder.hpp
++++ b/src/formats/include/trackknife/formats/decoder.hpp
+@@ -108,6 +108,9 @@ class AudioDecoder final {
+     [[nodiscard]] const AudioSourceSelection& source_selection() const noexcept;
+     [[nodiscard]] core::Result<void> seek_to_sample(std::int64_t target_sample);
+     [[nodiscard]] core::Result<std::optional<PcmChunk>> next_chunk();
++    // Packets passed over so far because the codec refused them as invalid
++    // data (ADR-0354). A run of them, or a file of nothing else, fails.
++    [[nodiscard]] std::uint64_t damaged_packets() const noexcept;
+ 
+   private:
+     struct Impl;
+diff --git a/src/formats/src/decoder.cpp b/src/formats/src/decoder.cpp
+index 4bd0b561..510b241e 100644
+--- a/src/formats/src/decoder.cpp
++++ b/src/formats/src/decoder.cpp
+@@ -9,6 +9,7 @@ extern "C" {
+ #include <libavutil/dict.h>
+ #include <libavutil/error.h>
+ #include <libavutil/intreadwrite.h>
++#include <libavutil/opt.h>
+ #include <libavutil/replaygain.h>
+ #include <libavutil/samplefmt.h>
+ #include <libswresample/swresample.h>
+@@ -94,6 +95,14 @@ struct AudioDecoder::Impl {
+     // only for the machine that replaced it -- and reading fails mid-track.
+     std::optional<std::pair<dev_t, ino_t>> identity;
+     unsigned reopened{0};
++    // Packets the codec refused as invalid data and that were passed over
++    // (ADR-0354): one damaged frame of an otherwise sound file -- an MP3
++    // frame without its header, a truncated last ALAC packet -- costs its
++    // few milliseconds, not the track. A run of them is a file that does
++    // not decode, and fails as before.
++    std::uint64_t damaged_packets{0};
++    unsigned damaged_in_a_row{0};
++    bool decoded_any{false};
+     bool input_finished{false};
+     bool drain_sent{false};
+     bool range_finished{false};
+@@ -111,9 +120,54 @@ struct AudioDecoder::Impl {
+         return decoder != nullptr && decoder->cancellation.is_cancellation_requested() ? 1 : 0;
+     }
+ 
++    // The resampler is set up for the stream as it opens, but a frame may
++    // come otherwise: an MP3 stream can carry a mono frame among stereo
++    // ones, and past a damaged packet (ADR-0354) such a frame is reached.
++    // Read with the stream's layout, its missing second plane is a null
++    // pointer. The resampler takes each frame as it is; the output does not
++    // change, so a mono frame is mixed up to the stream's stereo.
++    [[nodiscard]] core::Result<void> follow_frame_format() {
++        if (frame->ch_layout.nb_channels <= 0 || frame->sample_rate <= 0 || frame->format < 0) {
++            return std::unexpected(decoder_error(AVERROR_INVALIDDATA, "decoding a frame without a format",
++                                                 raw_path, cancellation));
++        }
++        std::int64_t rate = 0;
++        auto format = AV_SAMPLE_FMT_NONE;
++        AVChannelLayout layout{};
++        const auto read = av_opt_get_int(resampler, "in_sample_rate", 0, &rate) >= 0 &&
++                          av_opt_get_sample_fmt(resampler, "in_sample_fmt", 0, &format) >= 0 &&
++                          av_opt_get_chlayout(resampler, "in_chlayout", 0, &layout) >= 0;
++        const auto same = read && rate == frame->sample_rate && format == frame->format &&
++                          av_channel_layout_compare(&layout, &frame->ch_layout) == 0;
++        av_channel_layout_uninit(&layout);
++        if (same) {
++            return {};
++        }
++        swr_close(resampler);
++        auto result = av_opt_set_chlayout(resampler, "in_chlayout", &frame->ch_layout, 0);
++        if (result >= 0) {
++            result = av_opt_set_sample_fmt(resampler, "in_sample_fmt",
++                                           static_cast<AVSampleFormat>(frame->format), 0);
++        }
++        if (result >= 0) {
++            result = av_opt_set_int(resampler, "in_sample_rate", frame->sample_rate, 0);
++        }
++        if (result >= 0) {
++            result = swr_init(resampler);
++        }
++        if (result < 0) {
++            return std::unexpected(
++                decoder_error(result, "following a change of audio format", raw_path, cancellation));
++        }
++        return {};
++    }
++
+     [[nodiscard]] core::Result<std::optional<PcmChunk>> convert_frame() {
+         std::uint32_t skip_start = 0U;
+         std::uint32_t skip_end = 0U;
++        if (auto followed = follow_frame_format(); !followed) {
++            return std::unexpected(std::move(followed.error()));
++        }
+         const auto* skip_samples = av_frame_get_side_data(frame, AV_FRAME_DATA_SKIP_SAMPLES);
+         if (skip_samples != nullptr) {
+             constexpr std::size_t skip_sample_data_size = 10U;
+@@ -756,13 +810,38 @@ bool AudioDecoder::reopen_if_replaced() {
+         return false;
+     }
+     const auto times = decoder.reopened + 1U;
++    const auto damaged = decoder.damaged_packets;
+     implementation_ = std::move(fresh->implementation_);
+     implementation_->reopened = times;
++    implementation_->damaged_packets = damaged;
+     return true;
+ }
+ 
++std::uint64_t AudioDecoder::damaged_packets() const noexcept {
++    return implementation_->damaged_packets;
++}
++
+ core::Result<std::optional<PcmChunk>> AudioDecoder::next_chunk() {
+     auto& decoder = *implementation_;
++    // More in a row than any damage seen in real files; a stream of them is
++    // not audio with a flaw in it.
++    constexpr unsigned most_damaged_in_a_row = 32U;
++    const auto pass_over_damaged = [&decoder]() -> core::Result<void> {
++        ++decoder.damaged_packets;
++        if (++decoder.damaged_in_a_row > most_damaged_in_a_row) {
++            return std::unexpected(decoder_error(AVERROR_INVALIDDATA, "decoding damaged audio",
++                                                 decoder.raw_path, decoder.cancellation));
++        }
++        return {};
++    };
++    const auto finished = [&decoder]() -> core::Result<std::optional<PcmChunk>> {
++        // Passed-over packets and nothing else is not a sound file.
++        if (decoder.damaged_packets > 0U && !decoder.decoded_any) {
++            return std::unexpected(decoder_error(AVERROR_INVALIDDATA, "decoding damaged audio",
++                                                 decoder.raw_path, decoder.cancellation));
++        }
++        return std::optional<PcmChunk>{};
++    };
+     while (true) {
+         if (decoder.cancellation.is_cancellation_requested()) {
+             return std::unexpected(core::Error{
+@@ -776,6 +855,8 @@ core::Result<std::optional<PcmChunk>> AudioDecoder::next_chunk() {
+         }
+         const auto receive_result = avcodec_receive_frame(decoder.codec, decoder.frame);
+         if (receive_result >= 0) {
++            decoder.decoded_any = true;
++            decoder.damaged_in_a_row = 0U;
+             auto converted = decoder.convert_frame();
+             if (!converted || !*converted) {
+                 return converted;
+@@ -798,7 +879,16 @@ core::Result<std::optional<PcmChunk>> AudioDecoder::next_chunk() {
+             continue;
+         }
+         if (receive_result == AVERROR_EOF) {
+-            return std::optional<PcmChunk>{};
++            return finished();
++        }
++        if (receive_result == AVERROR_INVALIDDATA) {
++            if (reopen_if_replaced()) {
++                return next_chunk();
++            }
++            if (auto passed = pass_over_damaged(); !passed) {
++                return std::unexpected(std::move(passed.error()));
++            }
++            continue;
+         }
+         if (receive_result != AVERROR(EAGAIN)) {
+             if (reopen_if_replaced()) {
+@@ -818,7 +908,7 @@ core::Result<std::optional<PcmChunk>> AudioDecoder::next_chunk() {
+                 }
+                 continue;
+             }
+-            return std::optional<PcmChunk>{};
++            return finished();
+         }
+ 
+         auto read_result = 0;
+@@ -843,6 +933,17 @@ core::Result<std::optional<PcmChunk>> AudioDecoder::next_chunk() {
+         }
+         const auto send_result = avcodec_send_packet(decoder.codec, decoder.packet);
+         av_packet_unref(decoder.packet);
++        if (send_result == AVERROR_INVALIDDATA) {
++            // A file renamed over mid-read reads as damage too: it is
++            // reopened, not passed over.
++            if (reopen_if_replaced()) {
++                return next_chunk();
++            }
++            if (auto passed = pass_over_damaged(); !passed) {
++                return std::unexpected(std::move(passed.error()));
++            }
++            continue;
++        }
+         if (send_result < 0 && send_result != AVERROR(EAGAIN)) {
+             if (reopen_if_replaced()) {
+                 return next_chunk();
+diff --git a/src/persistence/src/local_library.cpp b/src/persistence/src/local_library.cpp
+index b1b00680..62eb2d2c 100644
+--- a/src/persistence/src/local_library.cpp
++++ b/src/persistence/src/local_library.cpp
+@@ -3226,6 +3226,11 @@ core::Result<LibraryScanResult> LocalLibrary::scan(const core::CancellationToken
+                                 (stored_revision == revision ||
+                                  same_file_data(stored_revision, revision)) &&
+                                 previous.number(1) == 1 && !previous.bytes(2).empty();
++                    // Done with: a statement left on its row keeps a read
++                    // transaction open, and a write after another
++                    // connection's is then refused at once (SQLITE_BUSY,
++                    // no waiting) -- the position playback saves, say.
++                    previous.reset();
+                 }
+                 if (unchanged) {
+                     const auto after = core::observe_local_source_revision(raw);
+@@ -3244,7 +3249,9 @@ core::Result<LibraryScanResult> LocalLibrary::scan(const core::CancellationToken
+                         exists.reset();
+                         exists.blob(1, root.raw_path);
+                         exists.text(2, generation);
+-                        if (!exists.next()) {
++                        const bool current = exists.next();
++                        exists.reset();
++                        if (!current) {
+                             seen_batch.reset();
+                             complete = false;
+                             break;
+diff --git a/src/workspace/plugins.cpp b/src/workspace/plugins.cpp
+index 4e0b11b0..43a99af3 100644
+--- a/src/workspace/plugins.cpp
++++ b/src/workspace/plugins.cpp
+@@ -1092,26 +1092,6 @@ QByteArray pluginInput(const PluginAction& action, const PluginEngine& engine,
+     return QJsonDocument{input}.toJson(QJsonDocument::Compact);
+ }
+ 
+-QByteArray pluginTriggerInput(const PluginTrigger& trigger, const PluginTrigger::When when,
+-                              const PluginEngine& engine, const std::vector<PluginAlbum>& albums,
+-                              const std::vector<std::string>& music_folders,
+-                              const QJsonObject& settings) {
+-    QJsonArray folders;
+-    for (const auto& folder : music_folders) {
+-        folders.push_back(text(folder));
+-    }
+-    QJsonObject input{{QStringLiteral("schema"), input_schema},
+-                      {QStringLiteral("trigger"), trigger.id},
+-                      {QStringLiteral("on"), pluginTriggerWhenName(when)},
+-                      {QStringLiteral("engine"), engineOf(engine)},
+-                      {QStringLiteral("music_folders"), folders},
+-                      {QStringLiteral("settings"), settings}};
+-    if (when == PluginTrigger::When::albums_added) {
+-        input.insert(QStringLiteral("albums"), albumsJson(albums, music_folders));
+-    }
+-    return QJsonDocument{input}.toJson(QJsonDocument::Compact);
+-}
+-
+ namespace {
+ 
+ [[nodiscard]] QJsonObject playingJson(const PluginTrack& playing,
+@@ -1140,6 +1120,38 @@ namespace {
+ 
+ } // namespace
+ 
++QByteArray pluginTriggerInput(const PluginTrigger& trigger, const PluginTrigger::When when,
++                              const PluginEngine& engine, const std::vector<PluginAlbum>& albums,
++                              const std::vector<std::string>& music_folders,
++                              const QJsonObject& settings,
++                              const std::optional<PluginPlaying>& playing) {
++    QJsonArray folders;
++    for (const auto& folder : music_folders) {
++        folders.push_back(text(folder));
++    }
++    QJsonObject input{{QStringLiteral("schema"), input_schema},
++                      {QStringLiteral("trigger"), trigger.id},
++                      {QStringLiteral("on"), pluginTriggerWhenName(when)},
++                      {QStringLiteral("engine"), engineOf(engine)},
++                      {QStringLiteral("music_folders"), folders},
++                      {QStringLiteral("settings"), settings}};
++    if (when == PluginTrigger::When::albums_added) {
++        input.insert(QStringLiteral("albums"), albumsJson(albums, music_folders));
++    }
++    // Asked from the menu, it may be about what plays -- on the engine
++    // playing it, which need not be the library's.
++    if (when == PluginTrigger::When::hand) {
++        QJsonValue told{QJsonValue::Null};
++        if (playing) {
++            auto object = playingJson(playing->track, playing->duration_ms, playing->music_folders);
++            object.insert(QStringLiteral("engine"), engineJson(playing->engine));
++            told = object;
++        }
++        input.insert(QStringLiteral("playing"), told);
++    }
++    return QJsonDocument{input}.toJson(QJsonDocument::Compact);
++}
++
+ namespace {
+ 
+ [[nodiscard]] QJsonObject tagsJson(const PluginTags& tags) {
+diff --git a/src/workspace/plugins.hpp b/src/workspace/plugins.hpp
+index 3dfa162c..60109558 100644
+--- a/src/workspace/plugins.hpp
++++ b/src/workspace/plugins.hpp
+@@ -180,6 +180,15 @@ struct PluginEngine {
+     bool here{true};
+ };
+ 
++// What plays: the track, its length, the engine playing it and that
++// engine's music folders.
++struct PluginPlaying {
++    PluginTrack track;
++    std::optional<std::int64_t> duration_ms;
++    PluginEngine engine;
++    std::vector<std::string> music_folders;
++};
++
+ // The tracks as albums -- by album artist, album and date, else by folder --
+ // each with its folder and that folder relative to the music folder it is
+ // in. Pure, for tests.
+@@ -202,13 +211,15 @@ struct PluginAlbum {
+                                      const QJsonObject& settings = {});
+ 
+ // The JSON a trigger's run is given: what started it, the engine holding the
+-// library, its music folders, the plugin's settings -- and, for albums come
+-// in, the albums, as an action is given them.
++// library, its music folders, the plugin's settings -- for albums come in,
++// the albums, as an action is given them; run by hand, what plays, null
++// when nothing does.
+ [[nodiscard]] QByteArray pluginTriggerInput(const PluginTrigger& trigger, PluginTrigger::When when,
+                                             const PluginEngine& engine,
+                                             const std::vector<PluginAlbum>& albums,
+                                             const std::vector<std::string>& music_folders,
+-                                            const QJsonObject& settings);
++                                            const QJsonObject& settings,
++                                            const std::optional<PluginPlaying>& playing = {});
+ 
+ // What a `list` action answers: a heading and rows, each of text, a detail
+ // and a link -- the parts Melody draws, none of the plugin's own.
+diff --git a/src/workspace/settings_session.cpp b/src/workspace/settings_session.cpp
+index c1ead024..072d4f52 100644
+--- a/src/workspace/settings_session.cpp
++++ b/src/workspace/settings_session.cpp
+@@ -61,6 +61,7 @@ SettingsSession::SettingsSession(QObject* parent) : QObject(parent) {
+     read(notifications_key, false);
+     read(notifications_background_key, false);
+     read(panel_animations_key, true);
++    read(QStringLiteral("panels/start"), QString{});
+     read(coloured_initials_key, false);
+     read(QLatin1String(color_scheme_key), QStringLiteral("system"));
+     // As its choices hold it, so the combo shows what is chosen: unread, it
+@@ -82,6 +83,7 @@ SettingsSession::SettingsSession(QObject* parent) : QObject(parent) {
+     values_.insert(buffer_capacity_key, std::clamp(capacity, 10, 10000));
+     values_.insert(buffer_threshold_key, std::clamp(threshold, 1, 10000));
+     setValue(buffer_profile_key, profile);
++    read(QStringLiteral("playback/pause-on-close"), false);
+     read(preamp_with_key, 0.0);
+     read(preamp_without_key, 0.0);
+     read(QLatin1String(SettingsKeys::ratings_in_tags_key), false);
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 4efb2284..3f79d587 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -484,6 +484,17 @@ add_test(
+     COMMAND trackknife_decoder_replaced_file_tests
+ )
+ 
++add_executable(trackknife_decoder_damaged_packets_tests decoder_damaged_packets_test.cpp)
++target_link_libraries(
++    trackknife_decoder_damaged_packets_tests
++    PRIVATE Trackknife::Convert Trackknife::Formats trackknife_project_options
++            trackknife_project_warnings
++)
++add_test(
++    NAME decoder-damaged-packets
++    COMMAND trackknife_decoder_damaged_packets_tests "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/audio"
++)
++
+ add_executable(trackknife_cue_sheet_tests cue_sheet_test.cpp)
+ target_link_libraries(
+     trackknife_cue_sheet_tests
+diff --git a/plugins/locate/locate b/plugins/locate/locate
+new file mode 100755
+index 00000000..76ee5a98
+--- /dev/null
++++ b/plugins/locate/locate
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-only
++"""Melody plugin (ADR-0288, ADR-0295): a track's file, shown in a file manager.
++
++Run from a track list's menu, it shows the tracks chosen -- the first of each
++folder; from Workspace › Run, the playing track. The file manager is a
++setting: the system's (Finder on macOS, the file selected; elsewhere the
++desktop's, through org.freedesktop.FileManager1 where it answers), Tandem,
++or a command of the user's own, run with sh, {} the file and {folder} its
++folder. Paths are the engine's: for one on another computer, "folders" maps
++its music folder to where it is mounted here.
++"""
++import json
++import os
++import shlex
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++# At most so many folders shown for one choice: a window each.
++MOST_FOLDERS = 5
++
++
++class Refused(Exception):
++    pass
++
++
++def mapped(path, folders):
++    """The engine's path as it is on this computer."""
++    for pair in folders.split(";"):
++        there, sep, here = pair.partition("=")
++        there, here = there.strip().rstrip("/"), here.strip().rstrip("/")
++        if sep and there and here and (path == there or path.startswith(there + "/")):
++            return here + path[len(there):]
++    return path
++
++
++def run(argv):
++    """Starts a file manager; one that fails at once says why. One that
++    stays open is left to run when this exits."""
++    with tempfile.TemporaryFile() as said:
++        try:
++            started = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                                       stderr=said, start_new_session=True)
++        except OSError as error:
++            raise Refused("%s: %s" % (argv[0], error.strerror)) from None
++        try:
++            code = started.wait(timeout=3)
++        except subprocess.TimeoutExpired:
++            return
++        if code != 0:
++            said.seek(0)
++            lines = said.read().decode(errors="replace").strip().splitlines()
++            name = (argv[2].split() or [""])[0] if argv[:2] == ["sh", "-c"] else argv[0]
++            raise Refused("%s exited %d%s" % (name, code, ": " + lines[-1] if lines else ""))
++
++
++def show(path, settings):
++    folder = os.path.dirname(path)
++    manager = settings.get("manager") or "System default"
++    if manager == "My own command":
++        command = str(settings.get("command") or "").strip()
++        if not command:
++            raise Refused("No command is set: Settings › Plugins › Locate the file › My own command")
++        if "{}" in command or "{folder}" in command:
++            command = command.replace("{folder}", shlex.quote(folder)).replace("{}", shlex.quote(path))
++        else:
++            command += " " + shlex.quote(folder)
++        run(["sh", "-c", command])
++    elif manager == "Tandem":
++        if sys.platform == "darwin":
++            # A folder opened as Tandem starts is lost: given it to start with.
++            running = subprocess.run(["pgrep", "-x", "tandem-fm"], capture_output=True).returncode == 0
++            run(["open", "-a", "Tandem", folder] if running else ["open", "-a", "Tandem", "--args", folder])
++        elif shutil.which("tandem-fm"):
++            run(["tandem-fm", folder])
++        else:
++            raise Refused("Tandem is not installed: tandem-fm is not in PATH")
++    elif sys.platform == "darwin":
++        run(["open", "-R", path])
++    else:
++        # The desktop's file manager, the file selected where it can.
++        uri = Path(path).as_uri()
++        if shutil.which("gdbus") and subprocess.run(
++                ["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
++                 "--object-path", "/org/freedesktop/FileManager1",
++                 "--method", "org.freedesktop.FileManager1.ShowItems", "['%s']" % uri, ""],
++                stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0:
++            return
++        run(["xdg-open", folder])
++
++
++def main():
++    given = json.load(sys.stdin)
++    settings = given.get("settings") or {}
++    folders = str(settings.get("folders") or "")
++    if "trigger" in given:
++        if "playing" not in given:
++            raise Refused("This Melody does not say what plays to a plugin run from the menu")
++        playing = given.get("playing")
++        if not playing or not playing.get("path"):
++            raise Refused("Nothing is playing")
++        engine = playing.get("engine") or {}
++        paths = [playing["path"]]
++    else:
++        engine = given.get("engine") or {}
++        paths = [track.get("path", "") for album in given.get("albums") or []
++                 for track in album.get("tracks") or []]
++    # The first of each folder, in the order chosen.
++    seen = {}
++    for path in filter(None, paths):
++        seen.setdefault(os.path.dirname(path), path)
++    if not seen:
++        raise Refused("No file was chosen")
++    for path in list(seen.values())[:MOST_FOLDERS]:
++        here = mapped(path, folders)
++        if not os.path.exists(here):
++            where = "" if engine.get("here", True) else " on %s" % (engine.get("name") or engine.get("address") or "the engine")
++            hint = "" if engine.get("here", True) else \
++                ": mount its music folder, or set Music folder here in the plugin's settings"
++            raise Refused("%s%s is not on this computer%s" % (here, where, hint))
++        show(here, settings)
++    return 0
++
++
++if __name__ == "__main__":
++    try:
++        sys.exit(main())
++    except Refused as why:
++        print(why, file=sys.stderr)
++        sys.exit(1)
+diff --git a/plugins/locate/plugin.json b/plugins/locate/plugin.json
+new file mode 100644
+index 00000000..be6d5932
+--- /dev/null
++++ b/plugins/locate/plugin.json
+@@ -0,0 +1,22 @@
++{
++  "schema": 1,
++  "name": "Locate the file",
++  "description": "Shows the playing track's file, or the tracks chosen, in Finder, Tandem or your own file manager",
++  "actions": [
++    {"id": "chosen", "label": "Locate the file", "for": "tracks", "run": ["./locate"],
++     "result": "none", "timeout": 30}
++  ],
++  "triggers": [
++    {"id": "playing", "label": "Locate the playing file", "on": "hand", "run": ["./locate"],
++     "timeout": 30}
++  ],
++  "settings": [
++    {"key": "manager", "label": "Open in", "kind": "choice",
++     "choices": ["System default", "Tandem", "My own command"],
++     "help": "System default: Finder on macOS, the file chosen; elsewhere the desktop's file manager. Tandem: its folder in Tandem."},
++    {"key": "command", "label": "My own command",
++     "help": "Run with sh when Open in is My own command: {} is the file, {folder} its folder, and without either the folder is added at the end, as open -a ForkLift {folder}"},
++    {"key": "folders", "label": "Music folder here",
++     "help": "Only for an engine on another computer whose music folder is somewhere else here: its folder = this computer's, as /srv/music=/Volumes/music; several separated by ;"}
++  ]
++}
+diff --git a/tests/decoder_damaged_packets_test.cpp b/tests/decoder_damaged_packets_test.cpp
+new file mode 100644
+index 00000000..234a0aa0
+--- /dev/null
++++ b/tests/decoder_damaged_packets_test.cpp
+@@ -0,0 +1,280 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++// A damaged packet in an otherwise sound file -- an MP3 frame without its
++// header, a truncated last ALAC packet -- is passed over and counted, as
++// FFmpeg's own tools do, not taken for the whole track (ADR-0354). A file
++// of nothing but damage still fails, and a converter's output is still
++// held to having none.
++
++#include "trackknife/convert/convert.hpp"
++#include "trackknife/convert/preset.hpp"
++#include "trackknife/formats/decoder.hpp"
++
++#include <unistd.h>
++
++#include <array>
++#include <cstdint>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <iostream>
++#include <iterator>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace {
++
++namespace formats = trackknife::formats;
++
++int failures = 0;
++
++void check(const bool condition, const char* expression, const int line) {
++    if (!condition) {
++        std::cerr << "line " << line << ": " << expression << '\n';
++        ++failures;
++    }
++}
++
++#define CHECK(expression) check((expression), #expression, __LINE__)
++
++[[nodiscard]] std::optional<std::vector<unsigned char>>
++decode_base64_file(const std::filesystem::path& path) {
++    std::ifstream input{path, std::ios::binary};
++    if (!input) {
++        return std::nullopt;
++    }
++    const std::string encoded{std::istreambuf_iterator<char>{input},
++                              std::istreambuf_iterator<char>{}};
++    std::array<int, 256> values{};
++    values.fill(-1);
++    constexpr std::string_view alphabet{
++        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"};
++    for (std::size_t index = 0U; index < alphabet.size(); ++index) {
++        values[static_cast<unsigned char>(alphabet[index])] = static_cast<int>(index);
++    }
++    std::vector<unsigned char> decoded;
++    unsigned accumulator = 0U;
++    unsigned bits = 0U;
++    for (const auto character : encoded) {
++        if (character == '=') {
++            break;
++        }
++        const auto value = values[static_cast<unsigned char>(character)];
++        if (value < 0) {
++            continue;
++        }
++        accumulator = (accumulator << 6U) | static_cast<unsigned>(value);
++        bits += 6U;
++        if (bits >= 8U) {
++            bits -= 8U;
++            decoded.push_back(static_cast<unsigned char>((accumulator >> bits) & 0xFFU));
++        }
++    }
++    return decoded;
++}
++
++// The MPEG audio frames of a file: where each header is, walked from the
++// first by the lengths the headers give (MPEG-1 Layer III).
++[[nodiscard]] std::vector<std::size_t> mp3_frames(const std::vector<unsigned char>& bytes) {
++    constexpr std::array<int, 16> kbps{0,   32,  40,  48,  56,  64,  80,  96,
++                                       112, 128, 160, 192, 224, 256, 320, 0};
++    constexpr std::array<int, 4> rates{44'100, 48'000, 32'000, 0};
++    std::vector<std::size_t> frames;
++    std::size_t at = 0U;
++    // Past an ID3v2 tag.
++    if (bytes.size() > 10U && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') {
++        at = 10U + ((bytes[6] & 0x7FU) << 21U | (bytes[7] & 0x7FU) << 14U |
++                    (bytes[8] & 0x7FU) << 7U | (bytes[9] & 0x7FU));
++    }
++    while (at + 4U <= bytes.size() && bytes[at] == 0xFFU && (bytes[at + 1U] & 0xFEU) == 0xFAU) {
++        const auto rate = rates[(bytes[at + 2U] >> 2U) & 0x3U];
++        const auto bitrate = kbps[bytes[at + 2U] >> 4U];
++        if (rate == 0 || bitrate == 0) {
++            break;
++        }
++        frames.push_back(at);
++        const auto padding = static_cast<int>((bytes[at + 2U] >> 1U) & 1U);
++        at += static_cast<std::size_t>(144 * bitrate * 1000 / rate + padding);
++    }
++    return frames;
++}
++
++[[nodiscard]] std::filesystem::path write(const std::filesystem::path& path,
++                                          const std::vector<unsigned char>& bytes) {
++    std::ofstream output{path, std::ios::binary};
++    output.write(reinterpret_cast<const char*>(bytes.data()),
++                 static_cast<std::streamsize>(bytes.size()));
++    CHECK(output.good());
++    return path;
++}
++
++// Every frame decoded, or the error that stopped it.
++struct Decoded {
++    std::int64_t frames{0};
++    std::uint64_t damaged{0U};
++    std::optional<std::string> error;
++};
++
++[[nodiscard]] Decoded decode(const std::filesystem::path& path) {
++    Decoded result;
++    auto decoder = formats::AudioDecoder::open(path.native(), {});
++    if (!decoder) {
++        result.error = decoder.error().message;
++        return result;
++    }
++    const auto channels = decoder->output_format().channels;
++    while (true) {
++        auto chunk = decoder->next_chunk();
++        if (!chunk) {
++            result.error = chunk.error().message;
++            break;
++        }
++        if (!*chunk) {
++            break;
++        }
++        result.frames += static_cast<std::int64_t>((*chunk)->frame_count(channels));
++    }
++    result.damaged = decoder->damaged_packets();
++    return result;
++}
++
++} // namespace
++
++int main(const int argc, char** argv) {
++    if (argc != 2) {
++        std::cerr << "usage: decoder_damaged_packets_test FIXTURE_DIRECTORY\n";
++        return EXIT_FAILURE;
++    }
++    const auto source = decode_base64_file(std::filesystem::path{argv[1]} / "gapless-tone-mp3.b64");
++    CHECK(source.has_value());
++    if (!source) {
++        return EXIT_FAILURE;
++    }
++    const auto frames = mp3_frames(*source);
++    CHECK(frames.size() >= 5U);
++    if (frames.size() < 5U) {
++        return EXIT_FAILURE;
++    }
++    const auto directory = std::filesystem::temp_directory_path() /
++                           ("trackknife-damaged-" + std::to_string(::getpid()));
++    std::filesystem::create_directories(directory);
++
++    const auto sound = decode(write(directory / "sound.mp3", *source));
++    CHECK(!sound.error);
++    CHECK(sound.damaged == 0U);
++    CHECK(sound.frames > 0);
++
++    // One frame's header gone, as in real files: FFmpeg's MP3 decoder says
++    // "Header missing" and refuses that packet as invalid data. Not one of
++    // the first frames, which the demuxer reads to recognise the file and
++    // would skip as junk; frames[0] is the encoder's info frame.
++    auto one = *source;
++    for (std::size_t byte = 0U; byte < 4U; ++byte) {
++        one[frames[3] + byte] = 0U;
++    }
++    const auto flawed = decode(write(directory / "one-damaged.mp3", one));
++    if (flawed.error) {
++        std::cerr << "one damaged frame: " << *flawed.error << '\n';
++    }
++    CHECK(!flawed.error);
++    CHECK(flawed.damaged == 1U);
++    // Its frame is missing, and nothing else: an MPEG-1 Layer III frame is
++    // 1152 samples.
++    CHECK(flawed.frames < sound.frames);
++    CHECK(sound.frames - flawed.frames <= 1152 * 2);
++
++    // Nothing but damage is no sound file: every frame after the first
++    // loses its header, and the first is the encoder's silent info frame.
++    auto ruined = *source;
++    for (const auto frame : frames) {
++        for (std::size_t byte = 1U; byte < 4U; ++byte) {
++            ruined[frame + byte] = 0U;
++        }
++    }
++    const auto garbage = decode(write(directory / "all-damaged.mp3", ruined));
++    CHECK(garbage.error.has_value() || garbage.frames == 0);
++
++    // Converted, the flaw is passed over and said; the output it made is
++    // read back strictly, damage-free.
++    const auto flac = trackknife::convert::find_encoder_preset("flac");
++    CHECK(flac.has_value());
++    if (flac) {
++        const auto destination = directory / "one-damaged.flac";
++        const auto converted = trackknife::convert::convert_audio_file(
++            {.source_raw_path = (directory / "one-damaged.mp3").native(),
++             .source_selection = {},
++             .source_range = {},
++             .destination_raw_path = destination.native(),
++             .preset = *flac,
++             .target_sample_rate = {},
++             .sample_rate_cap = {},
++             .target_bit_depth = {},
++             .keep_source_bit_depth = false,
++             .metadata = {},
++             .artwork = {}},
++            [](std::uint64_t, std::optional<std::uint64_t>) {});
++        if (!converted) {
++            std::cerr << "converting one damaged frame: " << converted.error().message << '\n';
++        }
++        CHECK(converted.has_value());
++        if (converted) {
++            CHECK(converted->damaged_source_packets == 1U);
++            const auto output = decode(destination);
++            CHECK(!output.error);
++            CHECK(output.damaged == 0U);
++        }
++    }
++
++    // A mono frame among stereo ones -- reached in real files past a
++    // damaged packet -- is mixed up to the stream's stereo, not read as
++    // stereo: its second plane does not exist.
++    const auto mixed_source =
++        decode_base64_file(std::filesystem::path{argv[1]} / "mono-frame-in-stereo-mp3.b64");
++    CHECK(mixed_source.has_value());
++    if (mixed_source) {
++        const auto mixed_path = write(directory / "mono-frame-in-stereo.mp3", *mixed_source);
++        auto decoder = formats::AudioDecoder::open(mixed_path.native(), {});
++        CHECK(decoder.has_value());
++        if (decoder) {
++            CHECK(decoder->output_format().channels == 2);
++        }
++        const auto mixed = decode(mixed_path);
++        if (mixed.error) {
++            std::cerr << "mono frame in stereo: " << *mixed.error << '\n';
++        }
++        CHECK(!mixed.error);
++        // Fourteen frames of 1152 samples, less the encoder's delay.
++        CHECK(mixed.frames > 1152 * 12);
++        CHECK(mixed.frames <= 1152 * 14);
++        if (flac) {
++            const auto destination = directory / "mono-frame-in-stereo.flac";
++            const auto converted = trackknife::convert::convert_audio_file(
++                {.source_raw_path = mixed_path.native(),
++                 .source_selection = {},
++                 .source_range = {},
++                 .destination_raw_path = destination.native(),
++                 .preset = *flac,
++                 .target_sample_rate = {},
++                 .sample_rate_cap = {},
++                 .target_bit_depth = {},
++                 .keep_source_bit_depth = false,
++                 .metadata = {},
++                 .artwork = {}},
++                [](std::uint64_t, std::optional<std::uint64_t>) {});
++            if (!converted) {
++                std::cerr << "converting mono frame in stereo: " << converted.error().message << '\n';
++            }
++            CHECK(converted.has_value());
++        }
++    }
++
++    std::error_code removed;
++    std::filesystem::remove_all(directory, removed);
++    if (failures != 0) {
++        std::cerr << failures << " check(s) failed\n";
++        return EXIT_FAILURE;
++    }
++    return EXIT_SUCCESS;
++}
+diff --git a/tests/fixtures/audio/mono-frame-in-stereo-mp3.b64 b/tests/fixtures/audio/mono-frame-in-stereo-mp3.b64
+new file mode 100644
+index 00000000..a30c812b
+--- /dev/null
++++ b/tests/fixtures/audio/mono-frame-in-stereo-mp3.b64
+@@ -0,0 +1,103 @@
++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
