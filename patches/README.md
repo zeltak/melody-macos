@@ -1,12 +1,13 @@
 # Mac integration patches
 
-Built against upstream `main` at `edf357a3` (2026-11-18), protocol level 36.
+Built against upstream `main` at `e9142238` (2026-11-21); with 0003, protocol level 37.
 `scripts/build-upstream.sh` applies only `*.patch` directly in this folder.
 
 | Active patch | Purpose |
 | --- | --- |
 | `0001-macos-keep-the-bundle-icon-in-the-dock.patch` | Preserve the app bundle’s Dock icon. |
 | `0002-macos-integration.patch` | Locate-file plugin and playing context; scans beside another writer; saved side-panel order/front; optional pause on close; Opus 128 preset; damaged-packet recovery with per-frame audio format handling; SMB-safe temporary names. |
+| `0003-output-names-and-hiding.patch` | Outputs named as the user names them, and hidden (ADR-0361, protocol level 37): Settings › Engines › Outputs of the chosen engine lists its outputs -- its own audio, agents, UPnP speakers -- each with Show and a name to edit; the engine keeps both, gives every client the name, and leaves hidden outputs out unless one plays. Upstream: carnager/melody-music#16. |
 
 The integration patch consolidates the former patches 0002–0008 because they
 overlap files refactored upstream. Their originals are retained in

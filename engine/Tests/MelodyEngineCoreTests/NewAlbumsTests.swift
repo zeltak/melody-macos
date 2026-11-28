@@ -105,6 +105,9 @@ final class NewAlbumsTests: XCTestCase {
         XCTAssertEqual(NewAlbumWork.describeReplayGain(
             ["result": ["refused": true, "problems": [["message": "read-only"]]]]),
                        "ReplayGain not written: read-only")
+        XCTAssertEqual(NewAlbumWork.describeReplayGain(
+            ["result": ["written": 8, "failed": 0, "problems": [], "unreadable": [["path": "x", "message": "not audio"]]]]),
+                       "ReplayGain written to 8 files: not audio")
         XCTAssertEqual(NewAlbumWork.describeReplayGain(["error": ["message": "no such file"]]),
                        "ReplayGain failed: no such file")
     }
@@ -155,7 +158,8 @@ final class NewAlbumsTests: XCTestCase {
         XCTAssertEqual(gainParams["grouping"] as? String, "album")
         XCTAssertEqual(gainParams["true_peak"] as? Bool, true)
         XCTAssertEqual(gainParams["sidecar"] as? Bool, false)
-        XCTAssertEqual((gainParams["paths"] as? [String])?.count, 2)
+        XCTAssertEqual((gainParams["items"] as? [String])?.count, 2)
+        XCTAssertNil(gainParams["paths"], "gone from replaygain.apply at protocol level 35")
         XCTAssertEqual(ran.map { String(decoding: $0.0, as: UTF8.self) }, "tag-it '/music/Boston/1976 Boston'")
         XCTAssertEqual(ran?.1["MELODY_ALBUM_ARTIST"], "Boston")
     }
