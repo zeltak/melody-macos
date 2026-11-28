@@ -1,0 +1,1288 @@
+diff --git a/docs/adr/0361-outputs-named-and-hidden.md b/docs/adr/0361-outputs-named-and-hidden.md
+new file mode 100644
+index 00000000..912837aa
+--- /dev/null
++++ b/docs/adr/0361-outputs-named-and-hidden.md
+@@ -0,0 +1,61 @@
++# ADR-0361: Outputs named as the user names them, and hidden
++
++## Status
++
++Accepted, 2026-11-28. Extends ADR-0228 (outputs), ADR-0235 (UPnP renderers)
++and ADR-0325 (what each output was last set to).
++
++## Context
++
++- **An output is listed under the name it gives itself.** An agent's
++  `--name`, the engine's own name, and for a UPnP renderer its friendly
++  name -- "LS50 Wireless II-c4e3", "[TV] Samsung 7 Series (55)",
++  "WiiM Mini-8A2F". Nothing in the protocol let the user call the living
++  room's speakers "Living room".
++- **An engine on a home network finds every renderer there.** A TV, a
++  soundbar nobody plays music on, a guest's speaker: each is offered in
++  every client's output menu, on every computer and phone, and the one
++  wanted is hard to find among them.
++- **Both are about the engine's outputs, not one client's view.** A name
++  given on the desktop and lost on the phone would be two names for one
++  speaker.
++
++## Decision
++
++1. **The engine keeps, per output, a name of the user's own and whether
++   it is hidden** -- with what ADR-0325 keeps, in its state
++   (`outputs.custom.v1`), by output id, so a renderer offline or not yet
++   found keeps both.
++2. **Every client is given the name.** `outputs.list` and `outputs.changed`
++   give `name` as the user named it, `reported_name` as the output calls
++   itself, and `hidden`. A name is at most 100 bytes, spaces around it
++   trimmed; an empty one gives the output its own back.
++3. **A hidden output is left out of `outputs.list` and `outputs.changed`,
++   unless it is the one playing**: a client must always be able to show
++   what plays. `outputs.list {all: true}` gives every output, for whoever
++   names and hides them. A hidden output can still be chosen by its id.
++4. **`outputs.configure {id, name?, hidden?}`** changes them, at once, and
++   every client is told with `outputs.changed`.
++5. **Melody: Settings › Engines › Outputs of** the engine chosen there
++   lists its outputs, each with **Show** and a name to edit, beside what it
++   calls itself and what it is (this engine, agent, UPnP speaker).
++
++## Consequences
++
++- Clients that list outputs -- Melody, melody-cli, the phones, the
++  DankMaterialShell widget -- show the names and leave out hidden outputs
++  with no change of their own.
++- An older client than level 37 shows the names too: `name` was always
++  what to show.
++
++## Verification
++
++- `output-names`: the rules alone -- a name given, a hidden output left
++  out, one playing kept, `all` keeping every one; and against the engine's
++  own methods: named, hidden from the list and the news but there for
++  `all`, refused for an unknown output, too long a name or nothing to
++  change, kept across a restart, and an empty name giving the output its
++  own back with nothing left stored.
++- `window-settings`: Settings › Engines shows this computer's engine's
++  outputs; one renamed and unticked there is renamed and hidden by the
++  engine, and given back its own name and shown again.
+diff --git a/docs/feature-matrix.md b/docs/feature-matrix.md
+index 20a1940f..8be7b663 100644
+--- a/docs/feature-matrix.md
++++ b/docs/feature-matrix.md
+@@ -78,6 +78,7 @@ ADR-0224.
+ | Several engines at once | Implemented | Melody holds a connection per engine listed in Settings → Engines, each with its tab group and lists; engines added or removed apply at once (ADR-0234). One holds the library, and only its library has a tab (ADR-0286); this computer's files are added to it by the tagger's Move, which offers the library's folders through that engine's mount, and the library's engine takes in what lands there (tested in `window-*`, `thisComputersFilesMoveIntoTheLibrary`). One engine plays at a time. A list mixing engines is not planned. |
+ | Output agents | Implemented | An engine plays on its own speakers or on agents -- another computer, a Pi, a phone -- and moves the music between them where it is (ADR-0228). Engines find each other and lend their speakers to every engine listed; the newest to start playing gets them (ADR-0229, ADR-0234). An engine with a password plays for the others unless told `agent = no`; an `[engine NAME]` section gives one engine its own music root, streams and password, leaves it out, or names its address, used only while the network does not find it (ADR-0286, tested in `guests-plan`, `engine-play-for`). |
+ | UPnP renderer outputs | Implemented, optional | ADR-0235 discovers MediaRenderers with SSDP, keeps identity by UDN, controls AVTransport/RenderingControl, consumes LastChange with position polling as a fallback, and streams ticketed originals or cached lossless FLAC/WAV conversions with DIDL metadata and artwork. High-rate Sonos sources are delivered as lossless 48 kHz FLAC, and a renderer that accepts `Play` but stays stopped produces a recoverable error instead of buffering forever. `SetNextAVTransportURI` is used when supported and ordinary gapped progression remains the fallback. The LS50 Wireless II has an experimental KEF-only gapped/serialized transport policy with one bounded stop/clear/reload attempt (ADR-0290); simulated recovery is tested, and long-running hardware reliability remains unproven. ReplayGain is reported unsupported and playback is at unity gain. The feature can be excluded with `MELODY_ENABLE_UPNP=OFF` and is enabled at runtime in Settings or with `melodyd --upnp`. |
++| Output names and hiding | Implemented | ADR-0361: the engine keeps, per output, a name of the user's own and whether it is hidden; every client is given the name, and hidden outputs are left out of `outputs.list` and `outputs.changed` unless playing (`all` lists them). Set in Settings › Engines › Outputs, or with `outputs.configure` (protocol level 37). Tested in `output-names` and `window-settings`. |
+ | Tabs and saved playlists | Implemented | ADR-0286: a tab is the window's own -- its rows kept with the window's data, in the workspace backup, a file that cannot be read set aside and said -- and only saved playlists live on an engine, which every client sees (ADR-0233), with sync, conflicts and `list.relocate`. A tab plays by handing its rows to the engine as the queue, in parts within a line (`playback.edit_queue`), so a long one plays; its rows are described by path (`catalogue.describe`), and a file moved while the window was closed is found through the engine's move journal (`catalogue.resolve_moves`). Saving a tab makes it a saved playlist of the same id. The working lists an engine held before are set aside by schema 56 and offered once to open as tabs or discard (`list.retired`; tested in `window-*`, `engine-lists`, `list-repository`). |
+ | Android client | Implemented | Remote control, library, lists of every engine listed, Up Next; the phone as a speaker for every engine listed, sharing its one player; Opus over mobile data and offline albums (ADRs 0230, 0231, 0234). Its player follows the engine that plays. Reaches an engine through a web proxy as `wss://host` -- the protocol as a WebSocket on the engine's stream port -- its streams fetched where it reached the engine (ADRs 0270, 0271); at home it finds that engine on the network by its id and reaches it there directly, back through the proxy when it leaves (ADR-0272); a WebSocket is pinged, and one gone quiet -- the phone's address changed on mobile data -- is made again (ADR-0271); a dropped speaker plays on from its buffer and is taken as it is on its return, and the app keeps a connection log to share (ADR-0274, tested in `speaker-plays-through`). A heart in the player makes what plays a favourite -- the engine's Favorites playlist, and a Last.fm love -- as in Melody, a heart given elsewhere shown there (ADR-0297, an engine of level 20 or later). ReplayGain is chosen in the player as in Melody -- Off, Track, Album, or Automatic: track gain with Random, album gain otherwise, kept on the phone and ended by a mode chosen elsewhere (tested in `ReplayGainTest`). While the phone is a speaker and Android optimises its battery use, a line above the player says the speaker may be stopped in the background, and Allow asks for "Unrestricted" (the system's own question); Settings says which it is. Checked again whenever the app comes to the front. The speaker is offered to each engine once, by its id once known: one engine listed under two addresses (at home and through a proxy) had two speakers of one phone taking each other's place every two seconds (tested in `OncePerEngineTest`). The connection log is shared as a file and also goes to logcat (tag Melody). | Up Next is read whole (`playback.requests` with `details`) and reread when its own revision changes; what plays is found in the queue or Up Next, or -- a track from Up Next, which leaves it as it starts -- described by `playback.now_playing`, so the player and the media notification always show it and the notification stays (tested in `EngineClientTest`).
+ | `melody-cli` | Implemented | An overview of every command, grouped, and `help COMMAND` / `COMMAND --help` with examples; `status` names the engine that answered and `engines` the one in use; `--local` for this computer's engine past `$MELODY_SERVER` (ADR-0341). One word for one thing: `next` only skips, `insert` plays something after this track and `upnext` puts it last in Up Next; `lists folder` is the playlist folder, `lastfm love` Last.fm's heart beside `fav`, `cover` writes to a pipe without a file, and `config` refuses an engine named on the line; bash and zsh completion, with the engine's speakers, lists, layouts and presets asked live through `__complete` (ADR-0342, tested in `melody-cli`). `dynamic` names the engine's dynamic playlists (Last.fm's marked, `--keys` their ids) and `play dynamic NAME` has the engine pick for one and play it, waiting on the job a Last.fm one is (`Client::await_job`) and saying what came of it (ADR-0349, ADR-0350, tested in `melody-cli`). `queue`, `upnext` alone and `lists NAME` print the queue (what plays marked, the list it plays from said), Up Next and a list's tracks, formatted by the engine with `--format` as `current` is (ADR-0344, protocol level 28). Transport, queue, search (`find` with tkq and `--format`), `current` with tkfmt formats, `--json`, meaningful exit codes. `latest --since WHEN [--folders]`: every album added after a moment (Unix seconds, a date, or ago: `12h`, `3d`), or its folder, for a cron job; nothing new is no failure. `update [PATH...]`: the engine rescans its library folders, or only the folders and files named -- new files read, changed ones re-read, gone ones dropped, the rest of the library left as it was; a path in no library folder is said and fails (`catalogue.scan {paths}`, protocol level 24). `convert --to FOLDER [--layout NAME] [--preset ID] (--since WHEN | PATH...)`: the engine converts, on its machine, with the window's converter -- tags and cover carried and checked, named by its naming layout or kept below the music folder, what is there already passed over -- then measures ReplayGain afresh on what it made (`--no-replaygain` not to); `--presets`, `--layouts`, `--dry-run`. Empty tag values are not carried into a converted file, the reread still exact (ADR-0305). Tags are written as MusicBrainz Picard writes them: no `~` variable, a performer of an instrument as `PERFORMER=Name (instrument)` in Vorbis comments (ADR-0307). `watch albums [--folders | --run CMD]`: each album new to the library once it is whole -- told by the engine (`catalogue.albums_added`) when no track of it has come for 30 seconds -- printed, or CMD run with its folder (`{}`) and MELODY_ALBUM_FOLDER, _ARTIST, _TITLE, _DATE: `melody-cli watch albums --run 'melody-cli convert --to /srv/opus {}'` keeps an Opus copy of each as it arrives, an album that only grew left alone; `melody-cli convert --to ~/Opus --since 1d` from cron does it by the day; melody-cli stays a protocol client, built without the media libraries (protocol level 17) (tested in `melody-cli`). |
+diff --git a/docs/protocol-levels.md b/docs/protocol-levels.md
+index ad925ae3..bd785d5c 100644
+--- a/docs/protocol-levels.md
++++ b/docs/protocol-levels.md
+@@ -10,6 +10,17 @@ client keeps a path for what an older engine lacked.
+ 
+ ## Protocol 1
+ 
++### Level 37 (2026-11-28)
++
++ADR-0361: outputs named as the user names them, and hidden.
++
++- `outputs.list` and `outputs.changed` give each output's `name` as the
++  user named it, `reported_name` as it calls itself, and `hidden`. A hidden
++  output is left out unless it is the one playing; `outputs.list {all:
++  true}` gives every output.
++- `outputs.configure {id, name?, hidden?}` -> `{}`: a name of at most 100
++  bytes, empty or null for the output's own; hidden true or false.
++
+ ### Level 36 (2026-11-18)
+ 
+ ADR-0358: an imported playlist is read by this computer's engine.
+diff --git a/src/bench/CMakeLists.txt b/src/bench/CMakeLists.txt
+index 38e58eb9..f884b6e7 100644
+--- a/src/bench/CMakeLists.txt
++++ b/src/bench/CMakeLists.txt
+@@ -89,8 +89,10 @@ qt_add_library(
+     single_instance.cpp
+     single_instance.hpp
+     undo_location_widget.cpp
++    output_names_widget.cpp
+     playlist_folder_widget.cpp
+     undo_location_widget.hpp
++    output_names_widget.hpp
+     playlist_folder_widget.hpp
+     shortcut_settings.cpp
+     shortcut_settings.hpp
+diff --git a/src/bench/bench_workspace_layout.cpp b/src/bench/bench_workspace_layout.cpp
+index 8bd0262a..dbb5ae6e 100644
+--- a/src/bench/bench_workspace_layout.cpp
++++ b/src/bench/bench_workspace_layout.cpp
+@@ -2,11 +2,13 @@
+ 
+ #include "bench/bench_main_window.hpp"
+ #include "bench/lists_panel.hpp"
++#include "bench/output_names_widget.hpp"
+ #include "bench/playlist_folder_widget.hpp"
+ #include "bench/themed_icon.hpp"
+ #include "bench/undo_location_widget.hpp"
+ #include "workspace/library_watch_session.hpp"
+ #include "workspace/list_view_definitions.hpp"
++#include "workspace/output_names_session.hpp"
+ #include "workspace/playlist_folder_session.hpp"
+ #include "workspace/undo_location_session.hpp"
+ 
+@@ -837,10 +839,29 @@ trackknife::bench::BenchMainWindow::showSettingsDialog(const SettingsDialog::Pag
+         }
+         return pages;
+     };
++    // ADR-0361: each engine's outputs, named and shown or not, asked of it;
++    // the Engines page shows the one chosen there.
++    std::function<QWidget*(QWidget*)> output_names = [this](QWidget* parent) -> QWidget* {
++        auto* pages = new QWidget(parent);
++        for (const auto& engine : engines_) {
++            if (engine->catalogue == nullptr || !engine->catalogue->endpoint()) {
++                continue;
++            }
++            auto* session = new OutputNamesSession(*engine->catalogue->endpoint());
++            auto* page = new OutputNamesWidget(*session, pages);
++            session->setParent(page);
++            page->setProperty("engine-address",
++                              engine->key.isLocal()
++                                  ? QString::fromLatin1(SettingsKeys::library_engine_local)
++                                  : engine->setting.address);
++        }
++        return pages;
++    };
+     auto* dialog = new SettingsDialog(
+         this, buildOutputProfileStore(), std::move(library_folders),
+         [this](QWidget* parent) { return buildLastFmSettings(parent); }, configurable_shortcuts_,
+-        std::move(undo_locations), std::move(playlist_folders), std::move(library_watch));
++        std::move(undo_locations), std::move(playlist_folders), std::move(library_watch),
++        std::move(output_names));
+     // ADR-0185: profile edits in Settings refresh every open tag editor's
+     // selectors immediately.
+     connect(dialog, &SettingsDialog::outputProfilesChanged, this, [this] {
+diff --git a/src/bench/output_names_widget.cpp b/src/bench/output_names_widget.cpp
+new file mode 100644
+index 00000000..0adcb8d8
+--- /dev/null
++++ b/src/bench/output_names_widget.cpp
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include "bench/output_names_widget.hpp"
++
++#include "workspace/output_names_session.hpp"
++
++#include <QHBoxLayout>
++#include <QHeaderView>
++#include <QLabel>
++#include <QPushButton>
++#include <QTreeWidget>
++#include <QVBoxLayout>
++
++namespace trackknife::bench {
++
++OutputNamesWidget::OutputNamesWidget(OutputNamesSession& session, QWidget* parent)
++    : QWidget(parent), session_(session), view_(new QTreeWidget(this)),
++      refresh_(new QPushButton(tr("Refresh"), this)), note_(new QLabel(this)),
++      status_(new QLabel(this)) {
++    setObjectName(QStringLiteral("bench-output-names"));
++    auto* layout = new QVBoxLayout(this);
++    layout->setContentsMargins(0, 0, 0, 0);
++
++    view_->setObjectName(QStringLiteral("bench-output-names-view"));
++    view_->setAccessibleName(tr("Outputs"));
++    view_->setRootIsDecorated(false);
++    view_->setUniformRowHeights(true);
++    view_->setHeaderLabels({tr("Show"), tr("Name"), tr("Found as")});
++    view_->header()->setStretchLastSection(true);
++    view_->header()->setSectionResizeMode(shown, QHeaderView::ResizeToContents);
++    view_->setColumnWidth(name, 220);
++    // Only the name is edited, whichever column is clicked.
++    view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
++    view_->setMaximumHeight(170);
++    layout->addWidget(view_);
++
++    note_->setObjectName(QStringLiteral("bench-output-names-note"));
++    note_->setWordWrap(true);
++    note_->setForegroundRole(QPalette::PlaceholderText);
++    note_->setText(tr("Untick an output to keep it out of Melody's outputs, on every computer and "
++                      "phone; the one playing is always shown. Double-click a name to change "
++                      "it; an empty name gives the output its own back."));
++    layout->addWidget(note_);
++
++    auto* row = new QHBoxLayout;
++    status_->setObjectName(QStringLiteral("bench-output-names-status"));
++    status_->setWordWrap(true);
++    refresh_->setObjectName(QStringLiteral("bench-output-names-refresh"));
++    refresh_->setToolTip(tr("Ask the engine again: a speaker found since shows"));
++    row->addWidget(status_, 1);
++    row->addWidget(refresh_);
++    layout->addLayout(row);
++
++    connect(view_, &QTreeWidget::itemChanged, this, &OutputNamesWidget::edited);
++    connect(view_, &QTreeWidget::itemDoubleClicked, this,
++            [this](QTreeWidgetItem* item, int) { view_->editItem(item, name); });
++    connect(refresh_, &QPushButton::clicked, &session_, &OutputNamesSession::load);
++    connect(&session_, &OutputNamesSession::changed, this, &OutputNamesWidget::sync);
++    sync();
++    if (!session_.known()) {
++        session_.load();
++    }
++}
++
++void OutputNamesWidget::sync() {
++    filling_ = true;
++    view_->clear();
++    for (const auto& output : session_.outputs()) {
++        auto* item = new QTreeWidgetItem(view_);
++        item->setData(shown, Qt::UserRole, output.id);
++        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable |
++                       Qt::ItemIsEditable);
++        item->setCheckState(shown, output.hidden ? Qt::Unchecked : Qt::Checked);
++        item->setText(name, output.name);
++        auto found = output.kind + QStringLiteral(" · ") + output.reported;
++        if (!output.online) {
++            found += tr(" · offline");
++        }
++        if (output.selected) {
++            found += tr(" · playing");
++        }
++        item->setText(found_as, found);
++        item->setToolTip(name, output.renamed ? tr("Its own name: %1").arg(output.reported)
++                                              : tr("Double-click to give it a name of your own"));
++    }
++    const bool usable = session_.known() && !session_.busy();
++    view_->setEnabled(usable);
++    refresh_->setEnabled(!session_.busy());
++    note_->setVisible(session_.known());
++    status_->setText(session_.status());
++    status_->setVisible(!session_.status().isEmpty());
++    filling_ = false;
++}
++
++void OutputNamesWidget::edited(QTreeWidgetItem* item, const int column) {
++    if (filling_ || item == nullptr) {
++        return;
++    }
++    const auto id = item->data(shown, Qt::UserRole).toString();
++    for (const auto& output : session_.outputs()) {
++        if (output.id != id) {
++            continue;
++        }
++        if (column == shown) {
++            const bool on = item->checkState(shown) == Qt::Checked;
++            if (on == output.hidden) {
++                session_.setShown(id, on);
++            }
++        } else if (column == name) {
++            const auto typed = item->text(name).trimmed();
++            // Its own name typed back is no name of the user's.
++            const auto given = typed == output.reported ? QString{} : typed;
++            if (typed != output.name) {
++                session_.rename(id, given);
++            }
++        }
++        return;
++    }
++}
++
++} // namespace trackknife::bench
+diff --git a/src/bench/output_names_widget.hpp b/src/bench/output_names_widget.hpp
+new file mode 100644
+index 00000000..e318dd5f
+--- /dev/null
++++ b/src/bench/output_names_widget.hpp
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#pragma once
++
++#include <QWidget>
++
++class QLabel;
++class QPushButton;
++class QTreeWidget;
++class QTreeWidgetItem;
++
++namespace trackknife::bench {
++
++class OutputNamesSession;
++
++// ADR-0361: in Settings › Engines, the chosen engine's outputs, each shown
++// in Melody or not, and named as the user names it. A change is the
++// engine's at once.
++class OutputNamesWidget final : public QWidget {
++    Q_OBJECT
++  public:
++    enum Column : int { shown = 0, name = 1, found_as = 2 };
++
++    explicit OutputNamesWidget(OutputNamesSession& session, QWidget* parent = nullptr);
++
++    [[nodiscard]] QTreeWidget* view() const { return view_; }
++
++  private:
++    void sync();
++    void edited(QTreeWidgetItem* item, int column);
++
++    OutputNamesSession& session_;
++    QTreeWidget* view_;
++    QPushButton* refresh_;
++    QLabel* note_;
++    QLabel* status_;
++    // While the rows are being filled: what changes is not the user's.
++    bool filling_{false};
++};
++
++} // namespace trackknife::bench
+diff --git a/src/bench/settings_dialog.cpp b/src/bench/settings_dialog.cpp
+index 576055b2..2abf3410 100644
+--- a/src/bench/settings_dialog.cpp
++++ b/src/bench/settings_dialog.cpp
+@@ -96,7 +96,8 @@ SettingsDialog::SettingsDialog(QWidget* parent, OutputProfileStore profile_store
+                                std::function<QWidget*(QWidget*)> lastfm, QList<QAction*> shortcuts,
+                                std::function<QWidget*(QWidget*)> undo_locations,
+                                std::function<QWidget*(QWidget*)> playlist_folders,
+-                               std::function<QWidget*(QWidget*)> library_watch)
++                               std::function<QWidget*(QWidget*)> library_watch,
++                               std::function<QWidget*(QWidget*)> output_names)
+     : QDialog(parent) {
+     setWindowTitle(QStringLiteral("Settings"));
+     setObjectName(QStringLiteral("bench-settings-dialog"));
+@@ -402,6 +403,27 @@ SettingsDialog::SettingsDialog(QWidget* parent, OutputProfileStore profile_store
+     engines_layout->addWidget(library_watch_);
+     engine_layout->addWidget(engines_box);
+ 
++    // ADR-0361: the outputs of the engine chosen above -- its own audio, its
++    // agents, the UPnP speakers it found -- each named and shown or not.
++    outputs_box_ = new QGroupBox(QStringLiteral("Outputs"), engine);
++    outputs_box_->setObjectName(QStringLiteral("bench-settings-outputs"));
++    auto* outputs_layout = new QVBoxLayout(outputs_box_);
++    output_names_ = new QStackedWidget(outputs_box_);
++    output_names_->setObjectName(QStringLiteral("bench-settings-output-names"));
++    if (output_names) {
++        auto* pages = output_names(output_names_);
++        for (auto* page : pages->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
++            if (page->property("engine-address").isValid()) {
++                page->setParent(nullptr);
++                output_names_->addWidget(page);
++            }
++        }
++        pages->deleteLater();
++    }
++    outputs_layout->addWidget(output_names_);
++    outputs_box_->setVisible(false);
++    engine_layout->addWidget(outputs_box_);
++
+     // The library's music folders: the same folders its Folders… opens,
+     // shown for the engine that holds it.
+     folders_box_ = new QGroupBox(QStringLiteral("Music folders"), engine);
+@@ -1336,6 +1358,17 @@ void SettingsDialog::showChosenEngine() {
+         }
+     }
+     library_watch_->setVisible(watched);
++    bool outputs = false;
++    for (int index = 0; index < output_names_->count(); ++index) {
++        if (output_names_->widget(index)->property("engine-address").toString() == address) {
++            output_names_->setCurrentIndex(index);
++            outputs = true;
++        }
++    }
++    outputs_box_->setTitle(elsewhere
++                               ? QStringLiteral("Outputs of %1").arg(session_->engine().label())
++                               : QStringLiteral("Outputs of this computer's engine"));
++    outputs_box_->setVisible(outputs);
+     if (elsewhere) {
+         const auto engine = session_->engine();
+         remote_box_->setTitle(engine.address.isEmpty() ? QStringLiteral("New engine")
+diff --git a/src/bench/settings_dialog.hpp b/src/bench/settings_dialog.hpp
+index 9e57bbc6..3f58977b 100644
+--- a/src/bench/settings_dialog.hpp
++++ b/src/bench/settings_dialog.hpp
+@@ -86,7 +86,8 @@ class SettingsDialog final : public QDialog, public SettingsKeys {
+                             QList<QAction*> shortcuts = {},
+                             std::function<QWidget*(QWidget*)> undo_locations = {},
+                             std::function<QWidget*(QWidget*)> playlist_folders = {},
+-                            std::function<QWidget*(QWidget*)> library_watch = {});
++                            std::function<QWidget*(QWidget*)> library_watch = {},
++                            std::function<QWidget*(QWidget*)> output_names = {});
+     ~SettingsDialog() override;
+     void showPage(Page page);
+     // ADR-0237: the Naming page, with the move destinations of the engine
+@@ -152,6 +153,9 @@ class SettingsDialog final : public QDialog, public SettingsKeys {
+     QStackedWidget* playlist_folders_{nullptr};
+     // ADR-0322: whether the engine chosen watches its library's folders.
+     QStackedWidget* library_watch_{nullptr};
++    // ADR-0361: the chosen engine's outputs, named and shown or not.
++    QGroupBox* outputs_box_{nullptr};
++    QStackedWidget* output_names_{nullptr};
+     QGroupBox* remote_box_{nullptr};
+     QWidget* own_password_{nullptr};
+     QPushButton* remove_engine_{nullptr};
+diff --git a/src/engine/include/trackknife/engine/outputs.hpp b/src/engine/include/trackknife/engine/outputs.hpp
+index 5467384e..942f93db 100644
+--- a/src/engine/include/trackknife/engine/outputs.hpp
++++ b/src/engine/include/trackknife/engine/outputs.hpp
+@@ -33,6 +33,11 @@ class Outputs final {
+     static constexpr auto local_id = "local";
+     // ADR-0325: each output's volume and ReplayGain mode, as last set.
+     static constexpr auto settings_key = "outputs.settings.v1";
++    // ADR-0361: each output's own name, if given one, and whether it is
++    // hidden from the outputs clients list.
++    static constexpr auto custom_key = "outputs.custom.v1";
++    // A name given an output is at most this long, in bytes.
++    static constexpr std::size_t longest_name = 100;
+ 
+     // `own_name` is what the engine's own audio is listed as: the engine's
+     // name, so a client shows "gemenon", not "this machine".
+@@ -49,7 +54,13 @@ class Outputs final {
+ 
+     struct Listed final {
+         std::string id;
++        // As the user named it, or else as the output calls itself.
+         std::string name;
++        // As the output calls itself: an agent's name, a renderer's
++        // friendly name, the engine's own name.
++        std::string reported_name;
++        // ADR-0361: left out of what clients are shown, unless it plays.
++        bool hidden{false};
+         bool local{false};
+         bool online{false};
+         bool selected{false};
+@@ -57,7 +68,24 @@ class Outputs final {
+         bool files{true};
+         bool replay_gain{true};
+     };
++    // Every output, hidden ones too, as each calls itself.
+     [[nodiscard]] std::vector<Listed> list() const;
++    // ADR-0361: as clients are shown them; `all` keeps the hidden ones.
++    [[nodiscard]] std::vector<Listed> visible(bool all) const;
++    // ADR-0361: a name of the user's own for an output -- empty gives it
++    // back its own -- and whether clients are shown it. Kept by the engine.
++    [[nodiscard]] core::Result<void>
++    configure(const std::string& id, std::optional<std::string> name, std::optional<bool> hidden);
++
++    struct Custom final {
++        std::string name;
++        bool hidden{false};
++    };
++    // The outputs as clients are shown them: each named as the user named
++    // it, and those hidden left out -- unless `all`, or it is the one
++    // playing, which is never hidden from view.
++    [[nodiscard]] static std::vector<Listed>
++    shown(std::vector<Listed> listed, const std::map<std::string, Custom>& custom, bool all);
+     // "local", or "agent:<name>". Persisted, so a restart plays on the same.
+     [[nodiscard]] core::Result<void> select(const std::string& id);
+     // What was chosen last time. An agent chosen then and not connected yet
+@@ -74,6 +102,7 @@ class Outputs final {
+     // Called with mutex_ held.
+     [[nodiscard]] std::unique_ptr<output::AgentAudition> make_agent(const std::string& name);
+     void announce();
++    void keep_custom();
+     // ADR-0325: the volume and ReplayGain mode just set, kept for the output
+     // playing; and those kept for `id`, given back to it.
+     void remember();
+@@ -94,6 +123,7 @@ class Outputs final {
+     std::map<std::string, std::unique_ptr<output::AgentAudition>> agents_;
+     std::string selected_;
+     std::map<std::string, Remembered> remembered_;
++    std::map<std::string, Custom> custom_;
+     // Set while recall() gives settings back: what it sets is not news.
+     std::atomic<bool> recalling_{false};
+ #if MELODY_ENABLE_UPNP
+diff --git a/src/engine/src/outputs.cpp b/src/engine/src/outputs.cpp
+index 1684a50d..18c1fefc 100644
+--- a/src/engine/src/outputs.cpp
++++ b/src/engine/src/outputs.cpp
+@@ -9,6 +9,7 @@
+ #include <sys/socket.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <array>
+ 
+ #include <chrono>
+@@ -118,9 +119,102 @@ Outputs::Outputs(Player& player, output::AgentPaths paths, Workspace* workspace,
+             }
+         }
+     }
++    // ADR-0361: names given and outputs hidden.
++    if (workspace_ != nullptr) {
++        if (auto stored = workspace_->load_engine_state(custom_key); stored && *stored) {
++            const auto parsed = Json::parse(**stored, nullptr, false);
++            if (parsed.is_object()) {
++                for (const auto& [id, kept] : parsed.items()) {
++                    if (!kept.is_object()) {
++                        continue;
++                    }
++                    Custom custom{.name = kept.value("name", std::string{}),
++                                  .hidden = kept.value("hidden", false)};
++                    if (!custom.name.empty() || custom.hidden) {
++                        custom_[id] = std::move(custom);
++                    }
++                }
++            }
++        }
++    }
+     player_->on_output_settings([this] { remember(); });
+ }
+ 
++std::vector<Outputs::Listed> Outputs::shown(std::vector<Listed> listed,
++                                            const std::map<std::string, Custom>& custom,
++                                            const bool all) {
++    std::vector<Listed> visible;
++    for (auto& output : listed) {
++        output.reported_name = output.name;
++        if (const auto found = custom.find(output.id); found != custom.end()) {
++            if (!found->second.name.empty()) {
++                output.name = found->second.name;
++            }
++            output.hidden = found->second.hidden;
++        }
++        if (all || !output.hidden || output.selected) {
++            visible.push_back(std::move(output));
++        }
++    }
++    return visible;
++}
++
++core::Result<void> Outputs::configure(const std::string& id, std::optional<std::string> name,
++                                      const std::optional<bool> hidden) {
++    if (name) {
++        // Spaces around it are not part of it; inside, any text.
++        const auto first = name->find_first_not_of(" \t\r\n");
++        const auto last = name->find_last_not_of(" \t\r\n");
++        *name = first == std::string::npos ? std::string{} : name->substr(first, last - first + 1);
++        if (name->size() > longest_name) {
++            return std::unexpected(core::Error{.code = core::ErrorCode::invalid_argument,
++                                               .message = "an output's name is at most 100 bytes",
++                                               .context = {{.key = "param", .value = "name"}}});
++        }
++    }
++    const auto known =
++        std::ranges::any_of(list(), [&id](const Listed& output) { return output.id == id; });
++    {
++        const std::lock_guard guard{mutex_};
++        if (!known && !custom_.contains(id)) {
++            return std::unexpected(not_found(id));
++        }
++        auto& custom = custom_[id];
++        if (name) {
++            custom.name = std::move(*name);
++        }
++        if (hidden) {
++            custom.hidden = *hidden;
++        }
++        if (custom.name.empty() && !custom.hidden) {
++            custom_.erase(id);
++        }
++    }
++    keep_custom();
++    announce();
++    return {};
++}
++
++void Outputs::keep_custom() {
++    auto stored = Json::object();
++    {
++        const std::lock_guard guard{mutex_};
++        for (const auto& [id, custom] : custom_) {
++            auto entry = Json::object();
++            if (!custom.name.empty()) {
++                entry["name"] = custom.name;
++            }
++            if (custom.hidden) {
++                entry["hidden"] = true;
++            }
++            stored[id] = std::move(entry);
++        }
++    }
++    if (workspace_ != nullptr) {
++        static_cast<void>(workspace_->save_engine_state(custom_key, stored.dump(), now_ms()));
++    }
++}
++
+ void Outputs::remember() {
+     if (recalling_) {
+         return;
+@@ -406,36 +500,87 @@ void Outputs::renderer_changed(const discovery::UpnpRenderer& renderer) {
+ }
+ #endif
+ 
++namespace {
++
++[[nodiscard]] Json described(const std::vector<Outputs::Listed>& listed) {
++    auto outputs = Json::array();
++    for (const auto& output : listed) {
++        outputs.push_back(Json{{"id", output.id},
++                               {"name", output.name},
++                               {"reported_name", output.reported_name},
++                               {"hidden", output.hidden},
++                               {"local", output.local},
++                               {"online", output.online},
++                               {"selected", output.selected},
++                               {"files", output.files},
++                               {"replay_gain", output.replay_gain}});
++    }
++    return outputs;
++}
++
++} // namespace
++
++std::vector<Outputs::Listed> Outputs::visible(const bool all) const {
++    auto listed = list();
++    const std::lock_guard guard{mutex_};
++    return shown(std::move(listed), custom_, all);
++}
++
+ void Outputs::announce() {
+     if (!sink_) {
+         return;
+     }
+-    auto outputs = Json::array();
+-    for (const auto& listed : list()) {
+-        outputs.push_back(Json{{"id", listed.id},
+-                               {"name", listed.name},
+-                               {"local", listed.local},
+-                               {"online", listed.online},
+-                               {"selected", listed.selected},
+-                               {"files", listed.files},
+-                               {"replay_gain", listed.replay_gain}});
+-    }
+-    sink_(protocol::Event{.name = "outputs.changed", .data = Json{{"outputs", outputs}}});
++    // ADR-0361: as clients are shown them -- hidden ones left out.
++    sink_(protocol::Event{.name = "outputs.changed",
++                          .data = Json{{"outputs", described(visible(false))}}});
+ }
+ 
+ void register_output_methods(protocol::Dispatcher& dispatcher, Outputs& outputs) {
+-    dispatcher.on("outputs.list", [&outputs](const Json&) -> core::Result<Json> {
+-        auto listed = Json::array();
+-        for (const auto& output : outputs.list()) {
+-            listed.push_back(Json{{"id", output.id},
+-                                  {"name", output.name},
+-                                  {"local", output.local},
+-                                  {"online", output.online},
+-                                  {"selected", output.selected},
+-                                  {"files", output.files},
+-                                  {"replay_gain", output.replay_gain}});
++    // ADR-0361: `all` lists hidden outputs too, for whoever names and hides
++    // them; otherwise they are left out, unless one is playing.
++    dispatcher.on("outputs.list", [&outputs](const Json& params) -> core::Result<Json> {
++        const auto all = params.is_object() && params.value("all", false);
++        return Json{{"outputs", described(outputs.visible(all))}};
++    });
++    dispatcher.on("outputs.configure", [&outputs](const Json& params) -> core::Result<Json> {
++        const auto id = params.find("id");
++        if (id == params.end() || !id->is_string()) {
++            return std::unexpected(core::Error{.code = core::ErrorCode::invalid_argument,
++                                               .message = "an output id is required",
++                                               .context = {{.key = "param", .value = "id"}}});
+         }
+-        return Json{{"outputs", std::move(listed)}};
++        std::optional<std::string> name;
++        if (const auto given = params.find("name"); given != params.end()) {
++            if (given->is_null()) {
++                name = std::string{};
++            } else if (given->is_string()) {
++                name = given->get<std::string>();
++            } else {
++                return std::unexpected(core::Error{.code = core::ErrorCode::invalid_argument,
++                                                   .message = "an output's name is text",
++                                                   .context = {{.key = "param", .value = "name"}}});
++            }
++        }
++        std::optional<bool> hidden;
++        if (const auto given = params.find("hidden"); given != params.end()) {
++            if (!given->is_boolean()) {
++                return std::unexpected(
++                    core::Error{.code = core::ErrorCode::invalid_argument,
++                                .message = "hidden is true or false",
++                                .context = {{.key = "param", .value = "hidden"}}});
++            }
++            hidden = given->get<bool>();
++        }
++        if (!name && !hidden) {
++            return std::unexpected(core::Error{.code = core::ErrorCode::invalid_argument,
++                                               .message = "give a name, hidden, or both",
++                                               .context = {}});
++        }
++        auto configured = outputs.configure(id->get<std::string>(), std::move(name), hidden);
++        if (!configured) {
++            return std::unexpected(std::move(configured.error()));
++        }
++        return Json::object();
+     });
+     dispatcher.on("outputs.select", [&outputs](const Json& params) -> core::Result<Json> {
+         const auto id = params.find("id");
+diff --git a/src/protocol/include/trackknife/protocol/version.hpp b/src/protocol/include/trackknife/protocol/version.hpp
+index 27c7851e..508f5a9b 100644
+--- a/src/protocol/include/trackknife/protocol/version.hpp
++++ b/src/protocol/include/trackknife/protocol/version.hpp
+@@ -13,7 +13,7 @@ namespace trackknife::protocol {
+ // adds to the protocol -- the additions of each are listed in
+ // docs/protocol-levels.md -- and never down within a protocol.
+ inline constexpr int protocol_version = 1;
+-inline constexpr int protocol_level = 36;
++inline constexpr int protocol_level = 37;
+ 
+ // What an engine says it speaks, from its engine.info answer. One too old to
+ // say is protocol 1, level 0.
+diff --git a/src/workspace/CMakeLists.txt b/src/workspace/CMakeLists.txt
+index 9331907b..7f67a36c 100644
+--- a/src/workspace/CMakeLists.txt
++++ b/src/workspace/CMakeLists.txt
+@@ -78,12 +78,14 @@ qt_add_library(
+     undo_location_session.cpp
+     playlist_folder_session.cpp
+     library_watch_session.cpp
++    output_names_session.cpp
+     shortcut_session.cpp
+     shortcut_session.hpp
+     profiles_session.hpp
+     undo_location_session.hpp
+     playlist_folder_session.hpp
+     library_watch_session.hpp
++    output_names_session.hpp
+     search_session.cpp
+     search_session.hpp
+     settings_session.cpp
+diff --git a/src/workspace/output_names_session.cpp b/src/workspace/output_names_session.cpp
+new file mode 100644
+index 00000000..9e6b4083
+--- /dev/null
++++ b/src/workspace/output_names_session.cpp
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include "workspace/output_names_session.hpp"
++
++#include "bench/post_back.hpp"
++
++#include <QPointer>
++#include <QtConcurrent/QtConcurrentRun>
++
++#include <chrono>
++#include <string>
++#include <utility>
++
++namespace trackknife::bench {
++namespace {
++
++struct Asked {
++    std::optional<std::vector<OutputNamesSession::Output>> outputs;
++    QString error;
++};
++
++[[nodiscard]] QString text(const protocol::Json& object, const char* key) {
++    const auto found = object.find(key);
++    return found != object.end() && found->is_string()
++               ? QString::fromStdString(found->get<std::string>())
++               : QString{};
++}
++
++[[nodiscard]] Asked ask(const protocol::Endpoint& endpoint) {
++    auto client = protocol::Client::connect(endpoint);
++    if (!client) {
++        return {.outputs = std::nullopt, .error = QString::fromStdString(client.error().message)};
++    }
++    auto answer =
++        (*client)->call("outputs.list", protocol::Json{{"all", true}}, std::chrono::seconds{5});
++    (*client)->close();
++    if (!answer) {
++        return {.outputs = std::nullopt, .error = QString::fromStdString(answer.error().message)};
++    }
++    return {.outputs = outputsFrom(*answer), .error = {}};
++}
++
++} // namespace
++
++std::vector<OutputNamesSession::Output> outputsFrom(const protocol::Json& answer) {
++    std::vector<OutputNamesSession::Output> outputs;
++    const auto listed = answer.find("outputs");
++    if (listed == answer.end() || !listed->is_array()) {
++        return outputs;
++    }
++    for (const auto& output : *listed) {
++        if (!output.is_object()) {
++            continue;
++        }
++        OutputNamesSession::Output kept;
++        kept.id = text(output, "id");
++        kept.name = text(output, "name");
++        // An engine from before ADR-0361 says only its own name.
++        kept.reported =
++            output.contains("reported_name") ? text(output, "reported_name") : kept.name;
++        kept.renamed = kept.name != kept.reported;
++        kept.hidden = output.value("hidden", false);
++        kept.online = output.value("online", false);
++        kept.selected = output.value("selected", false);
++        if (output.value("local", false)) {
++            kept.kind = QObject::tr("This engine");
++        } else if (kept.id.startsWith(QLatin1String("upnp:"))) {
++            kept.kind = QObject::tr("UPnP speaker");
++        } else {
++            kept.kind = QObject::tr("Agent");
++        }
++        if (!kept.id.isEmpty()) {
++            outputs.push_back(std::move(kept));
++        }
++    }
++    return outputs;
++}
++
++OutputNamesSession::OutputNamesSession(protocol::Endpoint endpoint, QObject* parent)
++    : QObject(parent), endpoint_(std::move(endpoint)) {}
++
++void OutputNamesSession::load() {
++    if (busy_) {
++        return;
++    }
++    busy_ = true;
++    status_ = tr("Asking the engine…");
++    emit changed();
++    const QPointer self{this};
++    static_cast<void>(QtConcurrent::run([self, endpoint = endpoint_] {
++        auto asked = ask(endpoint);
++        postBack(self, [self, asked = std::move(asked)] {
++            self->busy_ = false;
++            if (!asked.outputs) {
++                self->known_ = false;
++                self->status_ = tr("Could not ask the engine · %1").arg(asked.error);
++            } else {
++                self->known_ = true;
++                self->outputs_ = *asked.outputs;
++                self->status_ =
++                    self->outputs_.empty() ? tr("The engine has no outputs yet") : QString{};
++            }
++            emit self->changed();
++        });
++    }));
++}
++
++void OutputNamesSession::rename(const QString& id, const QString& name) {
++    configure(id, name.trimmed(), std::nullopt);
++}
++
++void OutputNamesSession::setShown(const QString& id, const bool shown) {
++    configure(id, std::nullopt, !shown);
++}
++
++void OutputNamesSession::configure(const QString& id, std::optional<QString> name,
++                                   const std::optional<bool> hidden) {
++    if (busy_ || !known_) {
++        return;
++    }
++    busy_ = true;
++    emit changed();
++    auto params = protocol::Json{{"id", id.toStdString()}};
++    if (name) {
++        params["name"] = name->toStdString();
++    }
++    if (hidden) {
++        params["hidden"] = *hidden;
++    }
++    const QPointer self{this};
++    static_cast<void>(QtConcurrent::run([self, endpoint = endpoint_, params = std::move(params)] {
++        QString error;
++        if (auto client = protocol::Client::connect(endpoint); !client) {
++            error = QString::fromStdString(client.error().message);
++        } else {
++            auto set = (*client)->call("outputs.configure", params, std::chrono::seconds{5});
++            if (!set) {
++                error = set.error().code == core::ErrorCode::unsupported
++                            ? tr("This engine is too old to name or hide outputs; update it")
++                            : QString::fromStdString(set.error().message);
++            }
++            (*client)->close();
++        }
++        postBack(self, [self, error] {
++            self->busy_ = false;
++            if (!error.isEmpty()) {
++                self->status_ = tr("The engine did not take it · %1").arg(error);
++                emit self->changed();
++                return;
++            }
++            // As the engine now has it.
++            self->load();
++        });
++    }));
++}
++
++} // namespace trackknife::bench
+diff --git a/src/workspace/output_names_session.hpp b/src/workspace/output_names_session.hpp
+new file mode 100644
+index 00000000..b3edc02f
+--- /dev/null
++++ b/src/workspace/output_names_session.hpp
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#pragma once
++
++#include "trackknife/protocol/client.hpp"
++
++#include <QObject>
++#include <QString>
++
++#include <optional>
++#include <vector>
++
++namespace trackknife::bench {
++
++// ADR-0361: one engine's outputs -- its own audio, its agents, the UPnP
++// speakers it found -- each with a name of the user's own and whether it
++// is shown in Melody. Asked of the engine, and changed there at once: every
++// client of that engine sees the change.
++class OutputNamesSession final : public QObject {
++    Q_OBJECT
++
++  public:
++    struct Output final {
++        QString id;
++        // As shown: the user's name, or else the output's own.
++        QString name;
++        // As the output calls itself.
++        QString reported;
++        bool renamed{false};
++        bool hidden{false};
++        bool online{false};
++        bool selected{false};
++        // What it is, in a word or two: "This engine", "Agent", "UPnP".
++        QString kind;
++    };
++
++    explicit OutputNamesSession(protocol::Endpoint endpoint, QObject* parent = nullptr);
++
++    [[nodiscard]] bool known() const { return known_; }
++    [[nodiscard]] bool busy() const { return busy_; }
++    [[nodiscard]] const std::vector<Output>& outputs() const { return outputs_; }
++    // What to say below them: asking, why it cannot be changed.
++    [[nodiscard]] QString status() const { return status_; }
++
++    void load();
++    // An empty name gives the output its own back.
++    void rename(const QString& id, const QString& name);
++    void setShown(const QString& id, bool shown);
++
++  signals:
++    void changed();
++
++  private:
++    void configure(const QString& id, std::optional<QString> name, std::optional<bool> hidden);
++
++    protocol::Endpoint endpoint_;
++    bool known_{false};
++    bool busy_{false};
++    std::vector<Output> outputs_;
++    QString status_;
++};
++
++// The outputs an outputs.list answer gives, as the session keeps them.
++[[nodiscard]] std::vector<OutputNamesSession::Output> outputsFrom(const protocol::Json& answer);
++
++} // namespace trackknife::bench
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 4efb2284..65d1d101 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -602,6 +602,18 @@ add_test(
+ )
+ set_tests_properties(output-agent PROPERTIES TIMEOUT 90)
+ 
++# ADR-0361: outputs named as the user names them, and hidden from clients.
++add_executable(trackknife_output_names_tests output_names_test.cpp)
++target_link_libraries(
++    trackknife_output_names_tests
++    PRIVATE Trackknife::Engine Trackknife::Protocol Trackknife::Core trackknife_project_options
++            trackknife_project_warnings
++)
++add_test(
++    NAME output-names
++    COMMAND trackknife_output_names_tests
++)
++
+ # ADR-0274: a speaker that drops plays on, and is taken as it is on return.
+ add_executable(trackknife_speaker_plays_through_tests speaker_plays_through_test.cpp)
+ target_link_libraries(
+diff --git a/tests/output_names_test.cpp b/tests/output_names_test.cpp
+new file mode 100644
+index 00000000..5b96c4dc
+--- /dev/null
++++ b/tests/output_names_test.cpp
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++// ADR-0361: an output named as the user names it, and one hidden from the
++// outputs clients list -- unless it is the one playing. Kept by the engine
++// across a restart. No audio is needed: agents not yet connected are
++// listed, offline, as after a restart.
++
++#include "trackknife/core/stable_id.hpp"
++#include "trackknife/engine/outputs.hpp"
++#include "trackknife/engine/player.hpp"
++#include "trackknife/engine/workspace.hpp"
++#include "trackknife/protocol/dispatch.hpp"
++
++#include <cstdlib>
++#include <filesystem>
++#include <iostream>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace {
++
++namespace engine = trackknife::engine;
++namespace protocol = trackknife::protocol;
++using protocol::Json;
++
++int failures = 0;
++
++void check(const bool condition, const char* expression, const int line) {
++    if (!condition) {
++        std::cerr << "line " << line << ": " << expression << '\n';
++        ++failures;
++    }
++}
++
++#define CHECK(expression) check((expression), #expression, __LINE__)
++
++[[nodiscard]] protocol::Response call(const protocol::Dispatcher& dispatcher,
++                                      const std::string& method, Json params = Json::object()) {
++    return dispatcher.dispatch(
++        protocol::Request{.id = 1, .method = method, .params = std::move(params)});
++}
++
++// The outputs a client is given, by id.
++[[nodiscard]] std::map<std::string, Json> listed(const protocol::Dispatcher& dispatcher,
++                                                 const bool all = false) {
++    std::map<std::string, Json> found;
++    const auto answer =
++        call(dispatcher, "outputs.list", all ? Json{{"all", true}} : Json::object());
++    if (answer.result) {
++        for (const auto& output : answer.result->value("outputs", Json::array())) {
++            found[output.value("id", std::string{})] = output;
++        }
++    }
++    return found;
++}
++
++void theRulesAlone() {
++    using Listed = engine::Outputs::Listed;
++    const std::vector<Listed> listed{
++        {.id = "upnp:a", .name = "LS50 Wireless II-c4e3", .selected = false},
++        {.id = "upnp:b", .name = "Samsung TV", .selected = false},
++        {.id = "agent:porch", .name = "porch", .selected = true},
++        {.id = "local", .name = "melody-mini", .selected = false},
++    };
++    const std::map<std::string, engine::Outputs::Custom> custom{
++        {"upnp:a", {.name = "Living room", .hidden = false}},
++        {"upnp:b", {.name = "", .hidden = true}},
++        {"agent:porch", {.name = "Porch", .hidden = true}},
++    };
++    const auto shown = engine::Outputs::shown(listed, custom, false);
++    CHECK(shown.size() == 3U);
++    CHECK(shown[0].name == "Living room" && shown[0].reported_name == "LS50 Wireless II-c4e3");
++    // Hidden, but playing: still shown, or no one could see what plays.
++    CHECK(shown[1].id == "agent:porch" && shown[1].hidden && shown[1].name == "Porch");
++    CHECK(shown[2].name == "melody-mini" && shown[2].reported_name == "melody-mini" &&
++          !shown[2].hidden);
++    const auto every = engine::Outputs::shown(listed, custom, true);
++    CHECK(every.size() == 4U);
++    CHECK(every[1].hidden && every[1].name == "Samsung TV");
++}
++
++} // namespace
++
++int main() {
++    theRulesAlone();
++
++    const auto directory =
++        std::filesystem::temp_directory_path() /
++        ("trackknife-output-names-" + trackknife::core::StableId::random().to_string());
++    std::filesystem::create_directories(directory);
++    {
++        auto workspace = engine::Workspace::open(directory / "lists.sqlite");
++        CHECK(workspace.has_value());
++        if (!workspace) {
++            return EXIT_FAILURE;
++        }
++        auto player = engine::Player::create_without_audio();
++        std::vector<Json> announced;
++        const auto sink = [&announced](const protocol::Event& event) {
++            if (event.name == "outputs.changed") {
++                announced.push_back(event.data);
++            }
++        };
++        protocol::Dispatcher dispatcher;
++        {
++            engine::Outputs outputs{*player, {}, &*workspace, sink};
++            engine::register_output_methods(dispatcher, outputs);
++            // Two agents known by name, as after a restart; the porch plays.
++            for (const auto* chosen : {"agent:kitchen", "agent:porch"}) {
++                CHECK(workspace->save_engine_state(engine::Outputs::selection_key, chosen, 1)
++                          .has_value());
++                outputs.restore();
++            }
++            auto before = listed(dispatcher);
++            CHECK(before.size() == 2U);
++            CHECK(before["agent:kitchen"].value("name", "") == "kitchen");
++            CHECK(before["agent:kitchen"].value("reported_name", "") == "kitchen");
++            CHECK(!before["agent:kitchen"].value("hidden", true));
++
++            // Named: every client is given the new name, and the old beside it.
++            CHECK(!call(dispatcher, "outputs.configure",
++                        Json{{"id", "agent:kitchen"}, {"name", "  Kitchen radio "}})
++                       .error);
++            auto named = listed(dispatcher);
++            CHECK(named["agent:kitchen"].value("name", "") == "Kitchen radio");
++            CHECK(named["agent:kitchen"].value("reported_name", "") == "kitchen");
++            CHECK(!announced.empty());
++
++            // Hidden: left out of the list and of the news, but there for all.
++            CHECK(!call(dispatcher, "outputs.configure",
++                        Json{{"id", "agent:kitchen"}, {"hidden", true}})
++                       .error);
++            CHECK(listed(dispatcher).count("agent:kitchen") == 0U);
++            auto every = listed(dispatcher, true);
++            CHECK(every.count("agent:kitchen") == 1U &&
++                  every["agent:kitchen"].value("hidden", false));
++            CHECK(every["agent:kitchen"].value("name", "") == "Kitchen radio");
++            bool in_news = false;
++            for (const auto& output : announced.back().value("outputs", Json::array())) {
++                in_news = in_news || output.value("id", std::string{}) == "agent:kitchen";
++            }
++            CHECK(!in_news);
++
++            // The one playing, hidden, is still shown.
++            CHECK(!call(dispatcher, "outputs.configure",
++                        Json{{"id", "agent:porch"}, {"hidden", true}})
++                       .error);
++            CHECK(listed(dispatcher).count("agent:porch") == 1U);
++            CHECK(listed(dispatcher)["agent:porch"].value("hidden", false));
++
++            // Refused: no such output, a name too long, nothing to change.
++            CHECK(call(dispatcher, "outputs.configure",
++                       Json{{"id", "upnp:nothing"}, {"hidden", true}})
++                      .error.has_value());
++            CHECK(call(dispatcher, "outputs.configure",
++                       Json{{"id", "agent:porch"}, {"name", std::string(101, 'x')}})
++                      .error.has_value());
++            CHECK(call(dispatcher, "outputs.configure", Json{{"id", "agent:porch"}})
++                      .error.has_value());
++            CHECK(call(dispatcher, "outputs.configure",
++                       Json{{"id", "agent:porch"}, {"hidden", "yes"}})
++                      .error.has_value());
++        }
++
++        // Kept across a restart of the engine.
++        protocol::Dispatcher again;
++        engine::Outputs restarted{*player, {}, &*workspace, sink};
++        engine::register_output_methods(again, restarted);
++        CHECK(workspace->save_engine_state(engine::Outputs::selection_key, "agent:kitchen", 2)
++                  .has_value());
++        restarted.restore();
++        auto kept = listed(again, true);
++        CHECK(kept["agent:kitchen"].value("name", "") == "Kitchen radio");
++        CHECK(kept["agent:kitchen"].value("hidden", false));
++
++        // An empty name gives the output its own back; shown again, it is
++        // as it was, and nothing is kept for it.
++        CHECK(!call(again, "outputs.configure",
++                    Json{{"id", "agent:kitchen"}, {"name", nullptr}, {"hidden", false}})
++                   .error);
++        auto plain = listed(again);
++        CHECK(plain["agent:kitchen"].value("name", "") == "kitchen");
++        CHECK(!plain["agent:kitchen"].value("hidden", true));
++        const auto stored = workspace->load_engine_state(engine::Outputs::custom_key);
++        CHECK(stored && *stored && (*stored)->find("agent:kitchen") == std::string::npos);
++    }
++    std::error_code removed;
++    std::filesystem::remove_all(directory, removed);
++    if (failures != 0) {
++        std::cerr << failures << " check(s) failed\n";
++        return EXIT_FAILURE;
++    }
++    return EXIT_SUCCESS;
++}
+diff --git a/tests/window_settings_test.cpp b/tests/window_settings_test.cpp
+index 0e06ad41..a8113c11 100644
+--- a/tests/window_settings_test.cpp
++++ b/tests/window_settings_test.cpp
+@@ -5,6 +5,7 @@
+ #include "window_test.hpp"
+ 
+ #include "bench/file_scope_view.hpp"
++#include "bench/output_names_widget.hpp"
+ #include "trackknife/core/engine_state.hpp"
+ #include "trackknife/persistence/list_repository.hpp"
+ #include "uicommon/library_tree_view.hpp"
+@@ -18,6 +19,7 @@
+ #include <QMessageBox>
+ #include <QPainter>
+ #include <QStandardItemModel>
++#include <QTreeWidget>
+ #include <sqlite3.h>
+ 
+ namespace trackknife::bench {
+@@ -39,8 +41,61 @@ class BenchMainWindowTest::Settings final : public window_test::Fixture {
+     void playbackSettingsApplyLiveAndCancel();
+     void ratingsInTagsIsAnEngineOption();
+     void settingsLeftOffReadAsOff();
++    void outputsAreNamedAndShownOnTheEngine();
+ };
+ 
++// ADR-0361: Settings › Engines lists the chosen engine's outputs; one named
++// there, or unticked, is named or hidden by the engine for every client.
++void BenchMainWindowTest::Settings::outputsAreNamedAndShownOnTheEngine() {
++    BenchMainWindow window;
++    window.show();
++    QTRY_VERIFY(window.lists_restored_);
++    auto* dialog = window.showSettingsDialog(SettingsDialog::Page::engine);
++    QVERIFY(dialog != nullptr);
++    auto* box = dialog->findChild<QGroupBox*>(QStringLiteral("bench-settings-outputs"));
++    QVERIFY(box != nullptr);
++    QVERIFY(box->isVisibleTo(dialog));
++    QCOMPARE(box->title(), QStringLiteral("Outputs of this computer's engine"));
++    auto* view = dialog->findChild<QTreeWidget*>(QStringLiteral("bench-output-names-view"));
++    QVERIFY(view != nullptr);
++    QTRY_VERIFY_WITH_TIMEOUT(view->isEnabled(), 10'000);
++    if (view->topLevelItemCount() == 0) {
++        QSKIP("the test engine has no outputs to name");
++    }
++    const auto id = view->topLevelItem(0)->data(OutputNamesWidget::shown, Qt::UserRole).toString();
++    const auto own = view->topLevelItem(0)->text(OutputNamesWidget::name);
++    const auto row = [view, &id]() -> QTreeWidgetItem* {
++        for (int index = 0; index < view->topLevelItemCount(); ++index) {
++            if (view->topLevelItem(index)->data(OutputNamesWidget::shown, Qt::UserRole) == id) {
++                return view->topLevelItem(index);
++            }
++        }
++        return nullptr;
++    };
++    // Named as the user types it, and its own name said beside.
++    row()->setText(OutputNamesWidget::name, QStringLiteral("Desk speakers"));
++    QTRY_VERIFY_WITH_TIMEOUT(view->isEnabled() && row() != nullptr &&
++                                 row()->text(OutputNamesWidget::name) ==
++                                     QStringLiteral("Desk speakers"),
++                             10'000);
++    QVERIFY(row()->text(OutputNamesWidget::found_as).contains(own));
++    // Unticked: hidden by the engine, though the one playing still shows.
++    row()->setCheckState(OutputNamesWidget::shown, Qt::Unchecked);
++    QTRY_VERIFY_WITH_TIMEOUT(view->isEnabled() && row() != nullptr &&
++                                 row()->checkState(OutputNamesWidget::shown) == Qt::Unchecked,
++                             10'000);
++    // An empty name gives it its own back; ticked, it is shown again.
++    row()->setText(OutputNamesWidget::name, QString{});
++    QTRY_VERIFY_WITH_TIMEOUT(view->isEnabled() && row() != nullptr &&
++                                 row()->text(OutputNamesWidget::name) == own,
++                             10'000);
++    row()->setCheckState(OutputNamesWidget::shown, Qt::Checked);
++    QTRY_VERIFY_WITH_TIMEOUT(view->isEnabled() && row() != nullptr &&
++                                 row()->checkState(OutputNamesWidget::shown) == Qt::Checked,
++                             10'000);
++    dialog->close();
++}
++
+ // Settings by what they are about: writing files (rename and move,
+ // ReplayGain, undo) as tabs of one page, ratings on their own, and the music
+ // folders of each engine on Library.

@@ -182,9 +182,10 @@ public enum NewAlbumWork {
          "MELODY_ALBUM_DATE": album.date]
     }
 
-    /// replaygain.apply's parameters, as melody-cli replaygain asks it.
+    /// replaygain.apply's parameters, as melody-cli replaygain asks it: its
+    /// tracks as `items` (protocol level 35; `paths` before).
     public static func replayGainParams(for album: NewAlbum, actions: NewAlbumActions) -> Message {
-        ["paths": album.paths,
+        ["items": album.paths,
          "grouping": actions.albumGain ? "album" : "track",
          "true_peak": actions.truePeak,
          "sidecar": actions.sidecar]
@@ -196,7 +197,9 @@ public enum NewAlbumWork {
             return "ReplayGain failed: \(message(of: failure) ?? "the engine could not measure it")"
         }
         let result = outcome["result"] as? Message ?? [:]
-        let problems = (result["problems"] as? [Message] ?? []).compactMap { message(of: $0["message"] as Any) }
+        // Files it could not read are problems too (protocol level 35).
+        let problems = ((result["unreadable"] as? [Message] ?? []) + (result["problems"] as? [Message] ?? []))
+            .compactMap { message(of: $0["message"] as Any) }
         if (result["refused"] as? Bool) == true {
             return "ReplayGain not written: " + (problems.first ?? "a file could not take it")
         }
