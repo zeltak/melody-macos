@@ -843,10 +843,10 @@ index 4efb2284..3f79d587 100644
      trackknife_cue_sheet_tests
 diff --git a/plugins/locate/locate b/plugins/locate/locate
 new file mode 100755
-index 00000000..76ee5a98
+index 0000000..fa2ddc8
 --- /dev/null
 +++ b/plugins/locate/locate
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,131 @@
 +#!/usr/bin/env python3
 +# SPDX-License-Identifier: GPL-3.0-only
 +"""Melody plugin (ADR-0288, ADR-0295): a track's file, shown in a file manager.
@@ -920,9 +920,7 @@ index 00000000..76ee5a98
 +        run(["sh", "-c", command])
 +    elif manager == "Tandem":
 +        if sys.platform == "darwin":
-+            # A folder opened as Tandem starts is lost: given it to start with.
-+            running = subprocess.run(["pgrep", "-x", "tandem-fm"], capture_output=True).returncode == 0
-+            run(["open", "-a", "Tandem", folder] if running else ["open", "-a", "Tandem", "--args", folder])
++            run(["open", "-a", "Tandem", path])
 +        elif shutil.which("tandem-fm"):
 +            run(["tandem-fm", folder])
 +        else:
@@ -982,7 +980,7 @@ index 00000000..76ee5a98
 +        sys.exit(1)
 diff --git a/plugins/locate/plugin.json b/plugins/locate/plugin.json
 new file mode 100644
-index 00000000..be6d5932
+index 0000000..5e26a95
 --- /dev/null
 +++ b/plugins/locate/plugin.json
 @@ -0,0 +1,22 @@
@@ -1001,7 +999,7 @@ index 00000000..be6d5932
 +  "settings": [
 +    {"key": "manager", "label": "Open in", "kind": "choice",
 +     "choices": ["System default", "Tandem", "My own command"],
-+     "help": "System default: Finder on macOS, the file chosen; elsewhere the desktop's file manager. Tandem: its folder in Tandem."},
++     "help": "System default: Finder on macOS, the file chosen; elsewhere the desktop's file manager. Tandem on macOS: its folder with the file selected. On Linux: its folder."},
 +    {"key": "command", "label": "My own command",
 +     "help": "Run with sh when Open in is My own command: {} is the file, {folder} its folder, and without either the folder is added at the end, as open -a ForkLift {folder}"},
 +    {"key": "folders", "label": "Music folder here",
