@@ -224,7 +224,6 @@ final class Controller: NSObject, NSMenuDelegate {
             statusLine.toolTip = String(describing: error)
         }
         item.button?.appearsDisabled = !running
-        item.button?.toolTip = statusLine.title
         updateActions()
     }
 
